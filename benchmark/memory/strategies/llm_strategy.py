@@ -8,12 +8,16 @@ Latency: 500-2000ms | Cost: High | Accuracy: Best | Setup: 45 min
 
 import os
 import time
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING:
     from openai import OpenAI, RateLimitError
-except ImportError:
-    OpenAI = None
-    RateLimitError = None
+else:
+    try:
+        from openai import OpenAI, RateLimitError
+    except ImportError:
+        OpenAI = None
+        RateLimitError = None
 
 from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 from benchmark.models.memory_event import MemoryEvent

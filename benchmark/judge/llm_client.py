@@ -113,7 +113,10 @@ class LLMClient:
             response = self._client.post("/chat/completions", json=payload)
             response.raise_for_status()
             data = response.json()
-            return data["choices"][0]["message"]["content"].strip()
+            content = data["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise TypeError("LLM response content must be a string")
+            return content.strip()
         except httpx.HTTPStatusError as exc:
             raise RuntimeError(
                 f"LLM API error ({exc.response.status_code}): {exc.response.text[:200]}"

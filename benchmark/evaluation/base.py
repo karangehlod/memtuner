@@ -26,7 +26,7 @@ class EvaluationResult:
     metric_name: str
     value: float
     query_count: int
-    details: dict[str, float] | None = None
+    details: dict[str, object] | None = None
 
 
 class MetricEvaluator(ABC):

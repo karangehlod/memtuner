@@ -12,6 +12,8 @@ Each strategy is lazily imported so missing optional dependencies
 don't break the entire package.
 """
 
+from typing import Any
+
 __all__ = [
     "ApiEmbeddingsStrategy",
     "BM25Strategy",
@@ -22,7 +24,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name == "BM25Strategy":
         from benchmark.memory.strategies.bm25_strategy import BM25Strategy
 

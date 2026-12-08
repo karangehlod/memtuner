@@ -15,7 +15,7 @@ import re
 _PUNCT_RE = re.compile(r"[^\w\s]")
 
 import hashlib
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -24,12 +24,15 @@ from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 if TYPE_CHECKING:
     from benchmark.models.memory_event import MemoryEvent
 
-try:
+if TYPE_CHECKING:
     from rank_bm25 import BM25L as _BM25L
-except ImportError:
-    _BM25L = None
+else:
+    try:
+        from rank_bm25 import BM25L as _BM25L
+    except ImportError:
+        _BM25L = None
 
-_CACHE: dict[str, tuple] = {}
+_CACHE: dict[str, tuple[Any, list[str], dict[str, set[int]]]] = {}
 _CACHE_MAX = 16
 # Lock required: BM25L cells run in a ThreadPoolExecutor; without it, one thread's
 # eviction can delete a key between another thread's membership check and read
@@ -55,7 +58,7 @@ class BM25LStrategy(RetrievalStrategy):
         self._memories: dict[str, MemoryEvent] = {}
         self._bm25: _BM25L | None = None
         self._id_list: list[str] = []
-        self._user_index: dict[str, set] = {}
+        self._user_index: dict[str, set[int]] = {}
         # Boolean mask cache: same pattern as BM25Strategy — built once per (user_id, corpus).
         self._user_mask_cache: dict[str, np.ndarray] = {}
 
@@ -95,7 +98,6 @@ class BM25LStrategy(RetrievalStrategy):
                 del _CACHE[next(iter(_CACHE))]
             _CACHE[_key] = (self._bm25, self._id_list, self._user_index)
 
-    @property
     def name(self) -> str:
         return "bm25l"
 

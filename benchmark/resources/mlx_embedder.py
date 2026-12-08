@@ -26,10 +26,36 @@ HuggingFace name and let the resolver find the mlx-community equivalent.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
+
 import numpy as np
 
+
+class _MLXTokenizer(Protocol):
+    def batch_encode_plus(
+        self,
+        sentences: list[str],
+        *,
+        return_tensors: str,
+        padding: bool,
+        truncation: bool,
+        max_length: int,
+    ) -> Mapping[str, Any]: ...
+
+
+class _MLXModelOutput(Protocol):
+    text_embeds: Any
+
+
+class _MLXModel(Protocol):
+    def __call__(self, input_ids: Any, *, attention_mask: Any) -> _MLXModelOutput: ...
+
+
+_MLXLoader = Callable[[str], tuple[_MLXModel, _MLXTokenizer]]
+
 _MLX_AVAILABLE = False
-_mlx_load = None
+_mlx_load: _MLXLoader | None = None
 
 try:
     import mlx.core  # type: ignore  # noqa: F401
@@ -89,7 +115,8 @@ class MLXEmbedder:
     """
 
     def __init__(self, model_name: str, cache_dir: str | None = None) -> None:
-        if not _MLX_AVAILABLE:
+        loader = _mlx_load
+        if not _MLX_AVAILABLE or loader is None:
             raise ImportError(
                 "mlx-embeddings is not installed.\n"
                 "Run:  pip install mlx mlx-embeddings\n"
@@ -98,7 +125,7 @@ class MLXEmbedder:
         self._hf_name = model_name
         self._mlx_name = resolve_mlx_model_name(model_name)
         try:
-            self._model, self._tokenizer = _mlx_load(self._mlx_name)
+            self._model, self._tokenizer = loader(self._mlx_name)
         except Exception as exc:
             raise RuntimeError(
                 f"Failed to load MLX model '{self._mlx_name}' "
@@ -136,8 +163,12 @@ class MLXEmbedder:
             float32 ndarray of shape (dim,) for a single string,
             or (n, dim) for a list.
         """
-        is_single = isinstance(sentences, str)
-        texts = [sentences] if is_single else list(sentences)
+        if isinstance(sentences, str):
+            is_single = True
+            texts = [sentences]
+        else:
+            is_single = False
+            texts = list(sentences)
 
         if not texts:
             dim = self.get_embedding_dimension()

@@ -47,7 +47,9 @@ _MODEL_CACHE: dict[str, _ST] = {}
 import hashlib as _hashlib
 from collections import deque as _deque
 
-_COLBERT_INDEX_CACHE: dict[str, tuple[dict, dict]] = {}
+_COLBERT_INDEX_CACHE: dict[
+    str, tuple[dict[str, np.ndarray], dict[str, list[str]]]
+] = {}
 _COLBERT_INDEX_CACHE_ORDER: _deque[str] = _deque()
 _COLBERT_INDEX_CACHE_MAX = 4  # doc_vecs per entry can be 50-200 MB
 

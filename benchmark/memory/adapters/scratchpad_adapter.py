@@ -19,7 +19,7 @@ class ScratchpadAdapter(MemoryAdapter):
 
     name = "scratchpad"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.scratch: dict[str, Any] = {}
         self._per_query_results: list[list[dict[str, Any]]] = []
         self.write_times: list[float] = []

@@ -49,7 +49,7 @@ class PrivateDataPack(BenchmarkPack):
     the benchmark schema for internal evaluation.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._events: list[dict[str, Any]] = []
         self._queries: list[dict[str, Any]] = []
         self._manifest: dict[str, Any] = {}

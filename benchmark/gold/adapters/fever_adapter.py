@@ -43,7 +43,8 @@ class FEVERAdapter(DatasetAdapter):
         if not data:
             raise ValidationError("FEVER dataset is empty")
 
-        all_memories, all_queries = {}, []
+        all_memories: dict[int, list[GoldMemoryEvent]] = {}
+        all_queries = []
 
         for c_idx, claim in enumerate(data[:10000]):
             try:

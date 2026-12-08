@@ -13,7 +13,27 @@ cpu_percent_snapshot()   — instantaneous CPU% for this PID
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from importlib import import_module
+from typing import Protocol, cast
+
+
+class _ResourceUsage(Protocol):
+    ru_maxrss: int
+
+
+class _ResourceModule(Protocol):
+    RUSAGE_SELF: int
+
+    def getrusage(self, who: int) -> _ResourceUsage: ...
+
+
+class _PsutilProcess(Protocol):
+    def cpu_percent(self, interval: float | None = ...) -> float: ...
+
+
+class _PsutilModule(Protocol):
+    Process: Callable[[int], _PsutilProcess]
 
 
 def percentile(values: Sequence[float], p: float) -> float:
@@ -65,7 +85,8 @@ def peak_rss_mb() -> float:
     """
     try:
         import platform
-        import resource
+
+        resource = cast("_ResourceModule", import_module("resource"))
         ru = resource.getrusage(resource.RUSAGE_SELF)
         if platform.system() == "Darwin":
             return ru.ru_maxrss / (1024 * 1024)   # bytes → MiB
@@ -89,7 +110,7 @@ def cpu_percent_snapshot() -> float:
     try:
         import os
 
-        import psutil
+        psutil = cast("_PsutilModule", import_module("psutil"))
         return psutil.Process(os.getpid()).cpu_percent(interval=None)
     except Exception:
         return 0.0

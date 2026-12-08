@@ -8,9 +8,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
 from benchmark.models.memory_event import MemoryEvent, MemoryType
 from benchmark.models.query import ReadQuery, ReadQueryContext
+from benchmark.models.response import ReadResponse
+
+
+class _ContradictionStore(Protocol):
+    def write_on_day(self, event: MemoryEvent, day: int) -> None: ...
+
+    def read(self, query: ReadQuery) -> ReadResponse: ...
 
 
 @dataclass(frozen=True)
@@ -151,7 +159,10 @@ def build_contradiction_scenarios() -> list[ContradictionScenario]:
     ]
 
 
-def run_adversarial_test(store, scenarios: list[ContradictionScenario]) -> dict:
+def run_adversarial_test(
+    store: _ContradictionStore,
+    scenarios: list[ContradictionScenario],
+) -> dict[str, object]:
     """Run contradiction scenarios against a memory store.
 
     Args:

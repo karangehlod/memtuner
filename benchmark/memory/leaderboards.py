@@ -81,7 +81,7 @@ class LeaderboardEntry:
 class LeaderboardGenerator:
     """Generates leaderboards from memory adapter benchmarks."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.entries: list[LeaderboardEntry] = []
 
     def add_result(self, metrics: MemoryMetrics, memory_adapter: str, dataset: str) -> None:

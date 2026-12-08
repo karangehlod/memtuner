@@ -15,9 +15,15 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from numpy import float64
+    from numpy.typing import NDArray
 
 
-def _require_matplotlib():
+def _require_matplotlib() -> tuple[Any, Any]:
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -36,7 +42,14 @@ _TICK   = 9
 _LEGEND = 9
 
 
-def _style(ax, title="", xlabel="", ylabel="", ylim=None, xlim=None):
+def _style(
+    ax: Axes,
+    title: str = "",
+    xlabel: str = "",
+    ylabel: str = "",
+    ylim: tuple[float | None, float | None] | None = None,
+    xlim: tuple[float | None, float | None] | None = None,
+) -> None:
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.yaxis.grid(True, linestyle="--", linewidth=0.5, alpha=0.6)
@@ -320,7 +333,11 @@ def plot_lambda_phase_space(output_dir: Path) -> str:
     )
 
     # Vectorised computation
-    def compute_grid(policy, lambda_grid, time_grid):
+    def compute_grid(
+        policy: str,
+        lambda_grid: NDArray[float64],
+        time_grid: NDArray[float64],
+    ) -> Any:
         L = lambda_grid
         T = time_grid
         G = np.zeros_like(L)

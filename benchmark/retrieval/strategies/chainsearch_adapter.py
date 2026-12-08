@@ -28,7 +28,7 @@ class ChainSearchAdapter(RetrievalStrategy):
 
     name = "chainsearch"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.bm25_adapter = BM25Adapter()
         self.dense_adapter = LearnedDenseAdapter()
         self.ann_adapter = ANNAdapter()
@@ -37,7 +37,7 @@ class ChainSearchAdapter(RetrievalStrategy):
         # Per-query result lists — compute_metric_summary expects list[list[dict]],
         # not a flat list. The previous list.extend() was a correctness bug: it
         # passed all Q×top_k results as a single "query" to the aggregator.
-        self._per_query_results: list[list[dict]] = []
+        self._per_query_results: list[list[dict[str, Any]]] = []
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0

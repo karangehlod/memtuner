@@ -240,11 +240,10 @@ class NDCGEvaluator(MetricEvaluator):
         relevant_in_top_k = 0
         _seen_ndcg: set[str] = set()
         for rank, memory_id in enumerate(top_k_retrieved, start=1):
-            if memory_id in gold_set:
+            if memory_id in gold_set and memory_id not in _seen_ndcg:
                 relevant_in_top_k += 1
-                if memory_id not in _seen_ndcg:
-                    dcg += 1.0 / math.log2(rank + 1)
-                    _seen_ndcg.add(memory_id)
+                dcg += 1.0 / math.log2(rank + 1)
+                _seen_ndcg.add(memory_id)
 
         # IDCG: ideal DCG — O(1) lookup in precomputed table built in __init__.
         num_relevant = min(len(gold_set), self._top_k)

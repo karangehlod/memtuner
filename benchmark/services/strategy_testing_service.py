@@ -15,6 +15,7 @@ from typing import Any, Literal
 from benchmark.application.composer import BenchmarkComposer
 from benchmark.application.errors import CompositionError
 from benchmark.config.loader import load_config_from_dict
+from benchmark.config.schema import BenchmarkConfig
 from benchmark.observability.logger import get_logger
 
 logger = get_logger(__name__)
@@ -42,12 +43,12 @@ class StrategyTestResult:
     composed: Any | None = None
     """Composed benchmark object (if successful) - for state capture."""
 
-    config: dict[str, Any] | None = None
+    config: BenchmarkConfig | None = None
     """Configuration used (if successful) - for state capture."""
 
     def to_dict(self) -> dict[str, Any]:
         """Convert result to dictionary."""
-        result = {
+        result: dict[str, str | float] = {
             "strategy": self.strategy_name,
             "status": self.status,
         }
@@ -105,14 +106,17 @@ class StrategyTestingService:
         """
         try:
             # Build effective configuration
-            effective_config_dict = dict(base_config_dict)
+            effective_config_dict: dict[str, Any] = dict(base_config_dict)
             if config_overrides:
                 # Merge overrides recursively
                 for key, value in config_overrides.items():
                     if key in effective_config_dict and isinstance(
                         effective_config_dict[key], dict
                     ):
-                        effective_config_dict[key].update(value)
+                        effective_config_dict[key] = {
+                            **effective_config_dict[key],
+                            **value,
+                        }
                     else:
                         effective_config_dict[key] = value
 

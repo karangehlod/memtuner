@@ -7,10 +7,16 @@ No business logic — purely parses CLI options and invokes the composer.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
 from benchmark.observability.logger import get_logger
+
+if TYPE_CHECKING:
+    from benchmark.config.schema import BenchmarkConfig
+    from benchmark.gold.schema import GoldDataset
+    from benchmark.scenario.base import BenchmarkScenario
 
 logger = get_logger(__name__)
 
@@ -136,7 +142,9 @@ def run_benchmark(
 
     # Execute
     click.echo("🚀 Starting benchmark run...")
-    result = composed.runner.run(composed.scenarios)
+    runner_scenarios: list[BenchmarkScenario] = []
+    runner_scenarios.extend(composed.scenarios)
+    result = composed.runner.run(runner_scenarios)
 
     # Report results
     summary_generator = SummaryReportGenerator()
@@ -156,9 +164,9 @@ def _load_pack_dataset(
     pack: str,
     data_dir: str | None,
     max_queries: int | None,
-    config: object,
+    config: BenchmarkConfig,
     longmemeval_profile: str = "oracle",
-) -> object:
+) -> GoldDataset:
     """Load a benchmark pack dataset.
 
     Args:
@@ -191,7 +199,7 @@ def _load_pack_dataset(
     )
 
 
-def _resolve_scenario_dataset(config: object) -> Path | None:
+def _resolve_scenario_dataset(config: BenchmarkConfig) -> Path | None:
     """Resolve the first available scenario dataset from config.
 
     Args:

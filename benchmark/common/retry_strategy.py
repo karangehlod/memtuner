@@ -4,11 +4,9 @@ Provides configurable retry logic for handling transient failures in I/O operati
 """
 
 import logging
+import math
 
-try:
-    import httpx
-except ImportError:
-    httpx = None
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +58,7 @@ class RetryStrategy:
 
     def _compute_delay(self) -> float:
         """Compute the backoff delay for the current attempt without advancing state."""
-        return min(self.base_delay * (2 ** self.attempts), self.max_delay)
+        return min(self.base_delay * math.pow(2, self.attempts), self.max_delay)
 
     def get_delay(self) -> float:
         """Return delay for the current attempt and advance the attempt counter.
@@ -90,30 +88,19 @@ class RetryStrategy:
         if isinstance(exc, self.TRANSIENT_EXCEPTIONS):
             return True
 
-        # Check httpx exceptions if available
-        if httpx:
-            httpx_transient = []
-            # Add TimeoutException if available
-            if hasattr(httpx, "TimeoutException"):
-                httpx_transient.append(httpx.TimeoutException)
-            # Add other common httpx exceptions
-            if hasattr(httpx, "ConnectError"):
-                httpx_transient.append(httpx.ConnectError)
-            if hasattr(httpx, "ReadTimeout"):
-                httpx_transient.append(httpx.ReadTimeout)
-            if hasattr(httpx, "WriteTimeout"):
-                httpx_transient.append(httpx.WriteTimeout)
-            if hasattr(httpx, "PoolTimeout"):
-                httpx_transient.append(httpx.PoolTimeout)
+        httpx_transient = (
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.ReadTimeout,
+            httpx.WriteTimeout,
+            httpx.PoolTimeout,
+        )
+        if isinstance(exc, httpx_transient):
+            return True
 
-            if httpx_transient and isinstance(exc, tuple(httpx_transient)):
-                return True
-
-            # HTTP 5xx errors are transient, 4xx are not
-            if hasattr(httpx, "HTTPStatusError") and isinstance(
-                exc, httpx.HTTPStatusError
-            ):
-                return exc.response.status_code >= 500
+        # HTTP 5xx errors are transient, 4xx are not
+        if isinstance(exc, httpx.HTTPStatusError):
+            return exc.response.status_code >= 500
 
         return False
 

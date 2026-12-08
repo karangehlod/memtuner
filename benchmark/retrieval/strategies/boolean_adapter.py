@@ -20,11 +20,11 @@ class BooleanAdapter(RetrievalStrategy):
 
     name = "boolean"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
         self.inverted_index: dict[str, set[str]] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.config: dict[str, Any] = {}
         self.num_queries = 0
         self.errors = 0
@@ -103,7 +103,7 @@ class BooleanAdapter(RetrievalStrategy):
                 query_terms,
                 key=lambda t: len(self.inverted_index.get(t, set()))
             )
-            matching_docs: set | None = None
+            matching_docs: set[str] | None = None
             for term in sorted_terms:
                 term_docs = self.inverted_index.get(term, set())
                 if not term_docs:

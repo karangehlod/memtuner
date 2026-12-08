@@ -17,20 +17,42 @@ Or with custom gold data:
 import argparse
 import json
 import sys
+from collections.abc import Callable, Sequence
+from importlib import import_module
 from pathlib import Path
 from subprocess import run
+from typing import Any, cast
+
+_TabulateCallable = Callable[
+    [Sequence[Sequence[object]], Sequence[str] | None, str | None], str
+]
+
+
+def _fallback_tabulate(
+    rows: Sequence[Sequence[object]],
+    headers: Sequence[str] | None = None,
+    tablefmt: str | None = None,
+) -> str:
+    table_rows: list[Sequence[object]] = list(rows)
+    if headers:
+        table_rows.insert(0, headers)
+    col_w = [max(len(str(row[i])) for row in table_rows) for i in range(len(table_rows[0]))]
+    lines = [
+        "  ".join(str(row[i]).ljust(col_w[i]) for i in range(len(row)))
+        for row in table_rows
+    ]
+    sep = "-" * max(len(line) for line in lines)
+    return sep + "\n" + "\n".join(lines) + "\n" + sep
+
 
 # tabulate is optional; use a simple fallback if not installed
 try:
-    from tabulate import tabulate
+    _tabulate = cast(
+        "_TabulateCallable",
+        getattr(import_module("tabulate"), "tabulate", _fallback_tabulate),
+    )
 except ImportError:
-    def tabulate(rows, headers=None, tablefmt=None):
-        if headers:
-            rows = [headers] + list(rows)
-        col_w = [max(len(str(r[i])) for r in rows) for i in range(len(rows[0]))]
-        lines = ["  ".join(str(r[i]).ljust(col_w[i]) for i in range(len(r))) for r in rows]
-        sep = "-" * max(len(ln) for ln in lines)
-        return sep + "\n" + "\n".join(lines) + "\n" + sep
+    _tabulate = _fallback_tabulate
 
 
 def generate_gold_dataset(output_path: str, seed: int = 42) -> str:
@@ -59,7 +81,7 @@ def run_benchmark_strategy(
     config_path: str,
     gold_dataset: str,
     output_dir: str,
-) -> dict:
+) -> dict[str, Any] | None:
     """Run benchmark with a specific retrieval strategy."""
 
     print(f"\n🚀 Running benchmark: {strategy}")
@@ -87,13 +109,13 @@ def run_benchmark_strategy(
         return None
 
     with open(json_files[0]) as f:
-        results = json.load(f)
+        results = cast("dict[str, Any]", json.load(f))
 
     print(f"✅ Completed: {results['run_id']}")
     return results
 
 
-def extract_metrics(results: dict) -> dict:
+def extract_metrics(results: dict[str, Any] | None) -> dict[str, str]:
     """Extract key metrics from results."""
     if not results or 'scenario_results' not in results:
         return {}
@@ -112,7 +134,7 @@ def extract_metrics(results: dict) -> dict:
     }
 
 
-def create_configs(config_dir: str = "configs"):
+def create_configs(config_dir: str = "configs") -> list[str]:
     """Create config files for different strategies if they don't exist."""
 
     strategies = {
@@ -144,7 +166,7 @@ benchmark:
     config_path = Path(config_dir)
     config_path.mkdir(exist_ok=True)
 
-    created = []
+    created: list[str] = []
     for filename, content in strategies.items():
         filepath = config_path / filename
         if not filepath.exists():
@@ -154,7 +176,7 @@ benchmark:
     return created
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="Compare different memory retrieval strategies"
     )
@@ -197,7 +219,7 @@ def main():
         print(f"   Created: {', '.join(created)}")
 
     # Run benchmarks
-    results = {}
+    results: dict[str, dict[str, Any]] = {}
     output_base = Path("comparison_results")
     output_base.mkdir(exist_ok=True)
 
@@ -240,7 +262,7 @@ def main():
         rows.append(row)
 
     headers = ['Strategy', 'Recall@K', 'Noise Ratio', 'Temporal Acc', 'Module Acc', 'Total Cost', 'Correct']
-    print(tabulate(rows, headers=headers, tablefmt='grid'))
+    print(_tabulate(rows, headers, 'grid'))
 
     # Recommendations
     print("\n" + "=" * 70)
@@ -252,8 +274,8 @@ def main():
     costs = {s: float(extract_metrics(r).get('Total Cost', '$0').lstrip('$'))
              for s, r in results.items()}
 
-    best_recall = max(recalls, key=recalls.get) if recalls else None
-    lowest_cost = min(costs, key=costs.get) if costs else None
+    best_recall = max(recalls, key=lambda strategy: recalls[strategy]) if recalls else None
+    lowest_cost = min(costs, key=lambda strategy: costs[strategy]) if costs else None
 
     if best_recall:
         print(f"\n✅ Best Recall: {best_recall} ({recalls[best_recall]:.1%})")

@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import pytest
 
-from benchmark.workload.scheduler import MatrixRunResult
-from benchmark.workload.study_matrix import DecaySpec, StudyCell
+from benchmark.workload.scheduler import MatrixRunResult, MatrixScheduler
+from benchmark.workload.study_matrix import DecaySpec, StudyCell, build_final_test_cell
 from benchmark.workload.study_scheduler import StudyRunResult, StudyScheduler
 
 
@@ -43,6 +43,14 @@ def _study_result(**overrides) -> StudyRunResult:
     )
     kwargs.update(overrides)
     return StudyRunResult(**kwargs)
+
+
+@pytest.mark.unit
+def test_matrix_worker_precision_is_normalized_to_float() -> None:
+    result = MatrixScheduler._dict_to_result({"metrics": {"precision_at_k": 1}})
+
+    assert result.precision_at_k == 1.0
+    assert isinstance(result.precision_at_k, float)
 
 
 @pytest.mark.unit
@@ -77,6 +85,75 @@ class TestJudgeScorePropagation:
         restored = StudyScheduler._dict_to_result(d)
         assert restored.llm_judge_score is None
         assert restored.llm_judge_queries == 0
+
+    def test_worker_dict_to_result_preserves_complete_decay_configuration(self) -> None:
+        source = _study_result()
+        d = source.to_dict()
+        d["_study"] = {
+            "ranking_alpha": 0.73,
+            "archival_floor": 0.22,
+            "archival_day_threshold": 123,
+            "tiered_working_days": 17,
+        }
+
+        restored = StudyScheduler._dict_to_result(d)
+
+        assert restored.ranking_alpha == pytest.approx(0.73)
+        assert restored.archival_floor == pytest.approx(0.22)
+        assert restored.archival_day_threshold == 123
+        assert restored.tiered_working_days == 17
+
+    def test_final_test_cell_replays_selected_configuration(self) -> None:
+        selected = _study_result(
+            decay_policy="tiered",
+            lambda_value=0.08,
+            pruning_threshold=0.24,
+            ranking_alpha=0.73,
+            archival_floor=0.22,
+            archival_day_threshold=123,
+            tiered_working_days=17,
+            backend="mem0",
+            seed=91,
+        )
+
+        final_cell = build_final_test_cell(
+            selected,
+            holdout_fraction=0.15,
+            ollama_base_url="http://localhost:11434/v1",
+        )
+
+        assert final_cell.decay == DecaySpec(
+            policy="tiered",
+            lambda_value=0.08,
+            pruning_threshold=0.24,
+            ranking_alpha=0.73,
+            archival_floor=0.22,
+            archival_day_threshold=123,
+            tiered_working_days=17,
+        )
+        assert final_cell.backend == "mem0"
+        assert final_cell.seed == 91
+        assert final_cell.test_holdout_fraction == pytest.approx(0.15)
+        assert final_cell.query_start_fraction == pytest.approx(0.85)
+        assert final_cell.query_end_fraction == 1.0
+
+    def test_grid_csv_roundtrip_preserves_decay_replay_configuration(self) -> None:
+        from benchmark.workload.study_aggregator import StudyAggregator
+
+        source = _study_result(
+            ranking_alpha=0.73,
+            archival_floor=0.22,
+            archival_day_threshold=123,
+            tiered_working_days=17,
+        )
+
+        row = StudyAggregator([source]).build_grid_table()[0]
+        restored = StudyRunResult.from_csv_row(row)
+
+        assert restored.ranking_alpha == pytest.approx(0.73)
+        assert restored.archival_floor == pytest.approx(0.22)
+        assert restored.archival_day_threshold == 123
+        assert restored.tiered_working_days == 17
 
     def test_grid_csv_renders_blank_for_disabled_judge(self) -> None:
         from benchmark.workload.study_aggregator import StudyAggregator

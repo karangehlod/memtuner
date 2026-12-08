@@ -64,10 +64,11 @@ class ParameterSweepService:
         """Initialize sweep service.
 
         Args:
-            max_workers: Maximum parallel workers (default: CPU count).
+            max_workers: Maximum parallel workers (default: half the CPUs, at least one).
             logger_instance: Logger for output (uses default if None).
         """
-        self.max_workers = max_workers or ((os.cpu_count()//2) or 1)
+        cpu_count = os.cpu_count() or 1
+        self.max_workers = max_workers or max(cpu_count // 2, 1)
         self.logger = logger_instance or logger
 
     def sweep_decay_configs(
@@ -76,7 +77,10 @@ class ParameterSweepService:
         seed: int,
         lambdas: list[float] | None = None,
         thresholds: list[float] | None = None,
-        test_func: Callable | None = None,
+        test_func: Callable[
+            [tuple[float, float], Any, int], dict[str, Any]
+        ]
+        | None = None,
     ) -> list[SweepResult]:
         """Sweep over decay configurations in parallel.
 

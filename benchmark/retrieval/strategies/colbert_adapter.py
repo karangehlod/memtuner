@@ -21,12 +21,12 @@ class ColBERTAdapter(RetrievalStrategy):
 
     name = "colbert"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
         self.doc_token_embeddings: dict[str, list[list[float]]] = {}
         self.document_tokens: dict[str, list[str]] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0

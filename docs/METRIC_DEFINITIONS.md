@@ -380,7 +380,7 @@ and `rank_by_memory_type()` in `MatrixAggregator`.
 composite_score = recall_gate × (w_R × Recall@K
                                + w_P × Precision@K
                                + w_M × MRR
-                               + w_T × TemporalAccuracy)
+                               + w_T × TemporalAccuracy) / Σw_active
 
 where:
   recall_gate = 0.0  if Recall@K < 0.01   (prevents an empty store from ranking)
@@ -391,7 +391,13 @@ Default weights (COMPOSITE_WEIGHTS):
   w_P = 0.25   (precision = set cleanliness)
   w_M = 0.20   (MRR = ranking quality)
   w_T = 0.15   (temporal accuracy = time-window correctness)
+  Σw_active = 0.85 when temporal_query_count = 0; otherwise 1.00
 ```
+
+`temporal_query_count` is the number of evaluated queries with a temporal constraint. It keeps an
+evaluated temporal accuracy of `0.0` distinct from a dataset with no applicable temporal queries:
+the temporal weight remains active in the former case. Older result rows without this field retain
+the legacy inference from `TemporalAccuracy > 0`.
 
 **Range:** [0.0, 1.0].  Higher is better.
 

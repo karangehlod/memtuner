@@ -43,7 +43,8 @@ class WebQuestionsAdapter(DatasetAdapter):
         if not data:
             raise ValidationError("WebQuestions dataset is empty")
 
-        all_memories, all_queries = {}, []
+        all_memories: dict[int, list[GoldMemoryEvent]] = {}
+        all_queries = []
         user_ids = set()
 
         for q_idx, item in enumerate(data):

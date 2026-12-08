@@ -20,10 +20,19 @@ Seven chart sections:
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.patches import Rectangle
+
+    from benchmark.workload.study_scheduler import StudyRunResult
 
 
-def _require_matplotlib():
+def _require_matplotlib() -> tuple[ModuleType, ModuleType, ModuleType]:
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -67,13 +76,24 @@ def _fig_width_for_n(n: int, min_w: float = 8.0, per_item: float = 1.2) -> float
     return max(min_w, n * per_item)
 
 
-def _apply_xticklabels(ax, labels, max_chars: int = 14, rotation: int = 40) -> None:
+def _apply_xticklabels(
+    ax: Axes,
+    labels: Sequence[str],
+    max_chars: int = 14,
+    rotation: int = 40,
+) -> None:
     """Set x-tick labels with smart truncation and rotation to prevent overlap."""
     short = [lb[:max_chars] + "…" if len(lb) > max_chars else lb for lb in labels]
     ax.set_xticklabels(short, rotation=rotation, ha="right", fontsize=_TICK_SIZE)
 
 
-def _style_ax(ax, title="", xlabel="", ylabel="", ylim=None):
+def _style_ax(
+    ax: Axes,
+    title: str = "",
+    xlabel: str = "",
+    ylabel: str = "",
+    ylim: tuple[float, float] | None = None,
+) -> None:
     """Apply consistent publication styling to an axis."""
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
@@ -90,8 +110,14 @@ def _style_ax(ax, title="", xlabel="", ylabel="", ylim=None):
     ax.tick_params(axis="both", labelsize=_TICK_SIZE)
 
 
-def _annotate_bars(ax, bars, fmt="{:.3f}", offset_frac=0.01, fontsize=None,
-                   threshold: float = 0.0):
+def _annotate_bars(
+    ax: Axes,
+    bars: Iterable[Rectangle],
+    fmt: str = "{:.3f}",
+    offset_frac: float = 0.01,
+    fontsize: int | None = None,
+    threshold: float = 0.0,
+) -> None:
     """Annotate bar tops — only bars above `threshold` to avoid clutter."""
     fs = fontsize or _ANNOT_SIZE
     for bar in bars:
@@ -105,7 +131,7 @@ def _annotate_bars(ax, bars, fmt="{:.3f}", offset_frac=0.01, fontsize=None,
             )
 
 
-def _mean_std(values):
+def _mean_std(values: Sequence[float]) -> tuple[float, float]:
     if not values:
         return 0.0, 0.0
     n = len(values)
@@ -116,7 +142,7 @@ def _mean_std(values):
     return m, s
 
 
-def _configuration_label(result) -> str:
+def _configuration_label(result: StudyRunResult) -> str:
     """Format a compact but decision-readable configuration label."""
     strategy = result.retrieval_strategy.replace("_", " ").title()
     parts = [f"{strategy} / {result.memory_type.title()}"]
@@ -129,8 +155,16 @@ def _configuration_label(result) -> str:
     return "\n".join(parts)
 
 
-def _grouped_bar(ax, np, groups, categories, values_by_group_cat,
-                 std_by_group_cat=None, palette=None, bar_width=None):
+def _grouped_bar(
+    ax: Axes,
+    np: ModuleType,
+    groups: Sequence[str],
+    categories: Sequence[str],
+    values_by_group_cat: Mapping[tuple[str, str], float],
+    std_by_group_cat: Mapping[tuple[str, str], float] | None = None,
+    palette: Sequence[str] | None = None,
+    bar_width: float | None = None,
+) -> list[Any]:
     """Draw grouped bar chart. Returns list of bar containers."""
     pal = palette or _PALETTE
     n_cat = len(categories)
@@ -145,13 +179,27 @@ def _grouped_bar(ax, np, groups, categories, values_by_group_cat,
         errs = None
         if std_by_group_cat:
             errs = [std_by_group_cat.get((g, cat), 0.0) for g in groups]
-        bars = ax.bar(
-            x + offset, vals, bar_width * 0.88,
-            label=cat, color=pal[ci % len(pal)], alpha=0.88,
-            **({}  if errs is None else
-               {"yerr": errs, "capsize": 3,
-                "error_kw": {"elinewidth": 1, "ecolor": "black", "alpha": 0.6}}),
-        )
+        if errs is None:
+            bars = ax.bar(
+                x + offset,
+                vals,
+                bar_width * 0.88,
+                label=cat,
+                color=pal[ci % len(pal)],
+                alpha=0.88,
+            )
+        else:
+            bars = ax.bar(
+                x + offset,
+                vals,
+                bar_width * 0.88,
+                label=cat,
+                color=pal[ci % len(pal)],
+                alpha=0.88,
+                yerr=errs,
+                capsize=3,
+                error_kw={"elinewidth": 1, "ecolor": "black", "alpha": 0.6},
+            )
         containers.append(bars)
     ax.set_xticks(x)
     return containers
@@ -160,7 +208,12 @@ def _grouped_bar(ax, np, groups, categories, values_by_group_cat,
 class StudyVisualizer:
     """Generates publication-quality study report from StudyRunResult objects."""
 
-    def __init__(self, results: list, output_dir: Path, run_metadata: dict | None = None):
+    def __init__(
+        self,
+        results: list[StudyRunResult],
+        output_dir: Path,
+        run_metadata: dict[str, Any] | None = None,
+    ):
         self._results = [r for r in results if r.success]
         self._all = results
         self._out = Path(output_dir)
@@ -178,10 +231,10 @@ class StudyVisualizer:
         # Pre-grouped by retrieval_strategy — replaces O(S×N) per-strategy filter passes
         # inside 9+ chart methods. Built once in O(N), accessed in O(1) per strategy.
         from collections import defaultdict as _dd
-        _by_strat: dict = _dd(list)
+        _by_strat: dict[str, list[StudyRunResult]] = _dd(list)
         for _r in self._non_decay_results:
             _by_strat[_r.retrieval_strategy].append(_r)
-        self._by_strategy: dict = dict(_by_strat)
+        self._by_strategy: dict[str, list[StudyRunResult]] = dict(_by_strat)
 
     def _evaluation_caption(self) -> str:
         """Return the evaluation context required to interpret exported plots."""
@@ -242,7 +295,7 @@ class StudyVisualizer:
     @classmethod
     def plot_cross_dataset_heatmap(
         cls,
-        per_dataset_summaries: dict[str, dict],
+        per_dataset_summaries: Mapping[str, Mapping[str, Any]],
         output_path: Path | str,
     ) -> str:
         """Cross-dataset strategy heatmap — shows visually which strategy wins where.
@@ -347,7 +400,7 @@ class StudyVisualizer:
 
     # ─── Phase 1: BM25 Baseline ──────────────────────────────────────────────
 
-    def _plot_bm25_baseline(self, plt, np) -> str:
+    def _plot_bm25_baseline(self, plt: ModuleType, np: ModuleType) -> str:
         bm25 = [r for r in self._results if r.retrieval_strategy == "bm25"]
         if not bm25:
             return ""
@@ -361,11 +414,13 @@ class StudyVisualizer:
         # ── Left: grouped bars — memory type × decay policy ──────────────────
         mem_types   = sorted({r.memory_type for r in bm25})
         decay_keys  = sorted({f"{r.decay_policy} λ={r.lambda_value:.3f}" for r in bm25})
-        vals_map, std_map = {}, {}
+        samples_by_group_category: dict[tuple[str, str], list[float]] = {}
+        vals_map: dict[tuple[str, str], float] = {}
+        std_map: dict[tuple[str, str], float] = {}
         for r in bm25:
             dk = f"{r.decay_policy} λ={r.lambda_value:.3f}"
-            vals_map.setdefault((r.memory_type, dk), []).append(r.recall_at_k)
-        for k, v in vals_map.items():
+            samples_by_group_category.setdefault((r.memory_type, dk), []).append(r.recall_at_k)
+        for k, v in samples_by_group_category.items():
             m, s = _mean_std(v)
             vals_map[k] = m
             std_map[k] = s
@@ -402,7 +457,7 @@ class StudyVisualizer:
 
     # ─── Phase 2: Embedding Model Comparison ─────────────────────────────────
 
-    def _plot_embedding_comparison(self, plt, np) -> str:
+    def _plot_embedding_comparison(self, plt: ModuleType, np: ModuleType) -> str:
         # Phase 2 uses strategy names: semantic, colbert, adaptive, embeddings, api_embeddings.
         # Filter by phase tag first (most reliable); fall back to strategy name for
         # runs where phase tags were not set.
@@ -426,10 +481,12 @@ class StudyVisualizer:
                      fontsize=_TITLE_SIZE + 1, fontweight="bold")
 
         # ── Left: grouped bars per model × memory_type with error bars ────────
-        vals_map, std_map = {}, {}
+        samples_by_model_type: dict[tuple[str, str], list[float]] = {}
+        vals_map: dict[tuple[str, str], float] = {}
+        std_map: dict[tuple[str, str], float] = {}
         for r in embed:
-            vals_map.setdefault((r.embedding_model, r.memory_type), []).append(r.recall_at_k)
-        for k, v in vals_map.items():
+            samples_by_model_type.setdefault((r.embedding_model, r.memory_type), []).append(r.recall_at_k)
+        for k, v in samples_by_model_type.items():
             m, s = _mean_std(v)
             vals_map[k] = m
             std_map[k] = s
@@ -523,7 +580,7 @@ class StudyVisualizer:
 
     # ─── Phase 3: Hybrid Weight Sweep ────────────────────────────────────────
 
-    def _plot_hybrid_weight(self, plt, np) -> str:
+    def _plot_hybrid_weight(self, plt: ModuleType, np: ModuleType) -> str:
         hybrid = [r for r in self._results if r.retrieval_strategy == "hybrid"]
         # The title claims "Phase 3 sweep" — mixing hybrid rows from other
         # phases (e.g. decay-degraded phase-4 cells at the tuned weight)
@@ -605,7 +662,7 @@ class StudyVisualizer:
 
     # ─── Phase 4: Reranker Comparison ────────────────────────────────────────
 
-    def _plot_reranker_comparison(self, plt, np) -> str:
+    def _plot_reranker_comparison(self, plt: ModuleType, np: ModuleType) -> str:
         rerank = [r for r in self._results if "reranker" in (r.study_phase or "")]
         if not rerank:
             return ""
@@ -620,11 +677,13 @@ class StudyVisualizer:
                      fontsize=_TITLE_SIZE + 1, fontweight="bold")
 
         # ── Left: grouped bars — metric × reranker ────────────────────────────
-        vals_map, std_map = {}, {}
+        samples_by_reranker_metric: dict[tuple[str, str], list[float]] = {}
+        vals_map: dict[tuple[str, str], float] = {}
+        std_map: dict[tuple[str, str], float] = {}
         for r in rerank:
             for m in metrics:
-                vals_map.setdefault((r.reranker_model, m), []).append(getattr(r, m))
-        for k, v in vals_map.items():
+                samples_by_reranker_metric.setdefault((r.reranker_model, m), []).append(getattr(r, m))
+        for k, v in samples_by_reranker_metric.items():
             mn, s = _mean_std(v)
             vals_map[k] = mn
             std_map[k] = s
@@ -684,7 +743,7 @@ class StudyVisualizer:
 
     # ─── Phase 5: Decay × Lambda Heatmap ─────────────────────────────────────
 
-    def _plot_decay_heatmap(self, plt, np) -> str:
+    def _plot_decay_heatmap(self, plt: ModuleType, np: ModuleType) -> str:
         decay_r = [r for r in self._results if "decay" in (r.study_phase or "")]
         if not decay_r:
             decay_r = self._results
@@ -763,13 +822,13 @@ class StudyVisualizer:
 
     # ─── Phase 6: Per-Dataset Strategy Comparison ────────────────────────────
 
-    def _plot_per_dataset(self, plt, np) -> str:
+    def _plot_per_dataset(self, plt: ModuleType, np: ModuleType) -> str:
         """Cross-dataset comparison: best strategy and best embedding per dataset."""
         if not self._results:
             return ""
 
         # Group by dataset — inferred from run_id prefix (set by from_csv source_run_id)
-        by_ds: dict[str, list] = defaultdict(list)
+        by_ds: dict[str, list[StudyRunResult]] = defaultdict(list)
         for r in self._results:
             ds = r.run_id.split(":")[0] if ":" in r.run_id else "default"
             by_ds[ds].append(r)
@@ -841,7 +900,7 @@ class StudyVisualizer:
 
     # ─── Leaderboard ─────────────────────────────────────────────────────────
 
-    def _plot_leaderboard(self, plt, np) -> str:
+    def _plot_leaderboard(self, plt: ModuleType, np: ModuleType) -> str:
         if not self._results:
             return ""
 
@@ -889,11 +948,10 @@ class StudyVisualizer:
             ("temporal_accuracy", _W["temporal"],  "Temporal×0.15",  _PALETTE[4]),
         ]
         lefts = np.zeros(len(ranked))
-        # Renormalize by the active weight sum (temporal weight drops out when
-        # TA == 0) so the stacked segments sum to the panel-1 composite score.
+        # Renormalize by the active weight sum so segments match the composite.
         active_w = np.array([
             _W["recall"] + _W["precision"] + _W["mrr"]
-            + (_W["temporal"] if getattr(r, "temporal_accuracy", 0.0) > 0 else 0.0)
+            + (_W["temporal"] if getattr(r, "has_temporal_applicability", False) else 0.0)
             for r in ranked
         ])
         for field, weight, clabel, colour in components:
@@ -946,7 +1004,7 @@ class StudyVisualizer:
 
     # ─── Phase Progression — Did each phase improve recall? ──────────────────
 
-    def _plot_phase_progression(self, plt, np) -> str:
+    def _plot_phase_progression(self, plt: ModuleType, np: ModuleType) -> str:
         """Step chart: best recall and composite after each study phase.
 
         Answers the most important question: 'Was it worth running all 5 phases?'
@@ -969,11 +1027,11 @@ class StudyVisualizer:
         # Group by phase once (O(N)), then track running best (O(1) per phase update)
         # instead of a full O(N×P) scan + O(accumulated) max per phase.
         from collections import defaultdict as _dd
-        _by_phase: dict = _dd(list)
+        _by_phase: dict[str, list[StudyRunResult]] = _dd(list)
         for _r in self._results:
             _by_phase[getattr(_r, "study_phase", "")].append(_r)
 
-        best_so_far = None
+        best_so_far: StudyRunResult | None = None
         phase_labels, phase_recall, phase_composite = [], [], []
         phase_p50, phase_p99 = [], []
 
@@ -984,6 +1042,8 @@ class StudyVisualizer:
             for _r in phase_cells:
                 if best_so_far is None or _r.composite_score() > best_so_far.composite_score():
                     best_so_far = _r
+            if best_so_far is None:
+                continue
             best = best_so_far
             phase_labels.append(label)
             phase_recall.append(best.recall_at_k)
@@ -1047,7 +1107,7 @@ class StudyVisualizer:
 
     # ─── Noise, Quality Metrics: Contamination, P@1, NDCG, F1 ───────────────
 
-    def _plot_noise_quality(self, plt, np) -> str:
+    def _plot_noise_quality(self, plt: ModuleType, np: ModuleType) -> str:
         """3-panel quality chart showing the full picture beyond a single recall number.
 
         Panel 1 — Recall per memory type (episodic / preference separately).
@@ -1203,7 +1263,7 @@ class StudyVisualizer:
 
     # ─── Efficiency: Recall-per-ms + Cost vs Recall Pareto ───────────────────
 
-    def _plot_efficiency(self, plt, np) -> str:
+    def _plot_efficiency(self, plt: ModuleType, np: ModuleType) -> str:
         """Two efficiency views for deployment decision-making.
 
         Panel 1 — Recall-per-ms (efficiency ratio) per strategy.
@@ -1293,7 +1353,7 @@ class StudyVisualizer:
 
     # ─── Recall@K Variation — How K affects retrieval quality ────────────────
 
-    def _plot_recall_k_variation(self, plt, np) -> str:
+    def _plot_recall_k_variation(self, plt: ModuleType, np: ModuleType) -> str:
         """Two panels showing ranking quality at the measured cutoffs.
 
         Panel 1 — the two measured points per strategy:
@@ -1398,7 +1458,7 @@ class StudyVisualizer:
 
     # ─── Resource Usage: RAM, CPU, Duration ──────────────────────────────────
 
-    def _plot_resource_usage(self, plt, np) -> str:
+    def _plot_resource_usage(self, plt: ModuleType, np: ModuleType) -> str:
         """System resource consumption per strategy.
 
         Shows peak RAM, average CPU, and wall-clock duration — so you can
@@ -1458,7 +1518,7 @@ class StudyVisualizer:
 
     # ─── Bootstrap CI Comparison with Significance Markers ───────────────────
 
-    def _plot_ci_comparison(self, plt, np) -> str:
+    def _plot_ci_comparison(self, plt: ModuleType, np: ModuleType) -> str:
         """Strategy comparison with 95% bootstrap CI error bars.
 
         The leaderboard shows composite scores but hides uncertainty.
@@ -1574,7 +1634,7 @@ class StudyVisualizer:
 
     # ─── Decay Curves — Lambda × Policy Line Plots ───────────────────────────
 
-    def _plot_decay_curves(self, plt, np) -> str:
+    def _plot_decay_curves(self, plt: ModuleType, np: ModuleType) -> str:
         """Recall@K and MRR as continuous curves vs lambda, one line per policy.
 
         More readable than the heatmap for seeing the shape of the recall-lambda
@@ -1660,7 +1720,7 @@ class StudyVisualizer:
 
     # ─── Parameter Sensitivity Dashboard ─────────────────────────────────────
 
-    def _plot_parameter_sensitivity(self, plt, np) -> str:
+    def _plot_parameter_sensitivity(self, plt: ModuleType, np: ModuleType) -> str:
         """4-panel dashboard: how does changing each parameter move recall?
 
         Panel 1 — BM25 weight sweep (Recall@K episodic + composite, dual axis)
@@ -1732,8 +1792,8 @@ class StudyVisualizer:
         embed_r = [r for r in self._results
                    if r.retrieval_strategy in ("embeddings", "semantic", "api_embeddings")]
         if embed_r and bm25_baseline > 0:
-            model_recalls: dict[str, list] = {}
-            model_lats: dict[str, list] = {}
+            model_recalls: dict[str, list[float]] = {}
+            model_lats: dict[str, list[float]] = {}
             for r in embed_r:
                 m = r.embedding_model.split("/")[-1][:18]
                 model_recalls.setdefault(m, []).append(r.recall_at_k)
@@ -1786,10 +1846,10 @@ class StudyVisualizer:
                 pts = [(lam, _mean_std([r.recall_at_k for r in decay_r
                         if r.decay_policy == policy and abs(r.lambda_value - lam) < 1e-9]))
                        for lam in lambdas]
-                pts = [(lam, m, s) for lam, (m, s) in pts if m > 0]
-                if len(pts) < 2:
+                plotted_pts = [(lam, m, s) for lam, (m, s) in pts if m > 0]
+                if len(plotted_pts) < 2:
                     continue
-                xs, ms, _ = zip(*pts)
+                xs, ms, _ = zip(*plotted_pts)
                 ax3.semilogx(xs, ms, "o-", label=policy, color=_PALETTE[i],
                              linewidth=2.5, markersize=8)
                 # Shading removed: single seed, ±std not meaningful
@@ -1855,7 +1915,7 @@ class StudyVisualizer:
 
     # ─── Composite Score Breakdown & Latency Sensitivity ─────────────────────
 
-    def _plot_composite_breakdown(self, plt, np) -> str:
+    def _plot_composite_breakdown(self, plt: ModuleType, np: ModuleType) -> str:
         """Two-panel chart showing composite score variation across all configurations.
 
         Panel 1 — Scatter: composite score vs Recall@K for every cell.
@@ -1935,7 +1995,12 @@ class StudyVisualizer:
 
     # ─── Full Composite Report ────────────────────────────────────────────────
 
-    def _plot_full_report(self, plt, gridspec, np) -> str:
+    def _plot_full_report(
+        self,
+        plt: ModuleType,
+        gridspec: ModuleType,
+        np: ModuleType,
+    ) -> str:
         fig = plt.figure(figsize=(22, 26))
         fig.suptitle(
             "MemTuner — Comprehensive Study Report",
@@ -1975,14 +2040,16 @@ class StudyVisualizer:
 
     # ─── Inline panel renderers ───────────────────────────────────────────────
 
-    def _render_bm25_panel(self, ax, plt, np):
+    def _render_bm25_panel(
+        self, ax: Axes, plt: ModuleType, np: ModuleType
+    ) -> None:
         bm25 = [r for r in self._results if r.retrieval_strategy == "bm25"]
         if not bm25:
             ax.text(0.5, 0.5, "No BM25 data", ha="center", va="center", transform=ax.transAxes)
             _style_ax(ax, "BM25 Baseline")
             return
 
-        by_mem: dict[str, list] = defaultdict(list)
+        by_mem: dict[str, list[float]] = defaultdict(list)
         for r in bm25:
             by_mem[r.memory_type].append(r.recall_at_k)
         mem_types = sorted(by_mem.keys())
@@ -1991,7 +2058,9 @@ class StudyVisualizer:
         _annotate_bars(ax, bars)
         _style_ax(ax, "BM25 Baseline — Recall@K", "Memory Type", "Recall@K", ylim=(0, 1.0))
 
-    def _render_embedding_panel(self, ax, plt, np):
+    def _render_embedding_panel(
+        self, ax: Axes, plt: ModuleType, np: ModuleType
+    ) -> None:
         embed = [r for r in self._results
                  if r.retrieval_strategy in ("embeddings", "api_embeddings", "semantic", "colbert", "adaptive")]
         if not embed:
@@ -2019,7 +2088,9 @@ class StudyVisualizer:
         ax.set_xticklabels(short, rotation=35, ha="right", fontsize=_TICK_SIZE - 1)
         _style_ax(ax, "Embedding: Recall@K & Latency", "Model", "Recall@K", ylim=(0, 1.0))
 
-    def _render_hybrid_panel(self, ax, plt, np):
+    def _render_hybrid_panel(
+        self, ax: Axes, plt: ModuleType, np: ModuleType
+    ) -> None:
         hybrid = [r for r in self._results if r.retrieval_strategy == "hybrid"]
         if not hybrid:
             ax.text(0.5, 0.5, "No hybrid data", ha="center", va="center", transform=ax.transAxes)
@@ -2041,7 +2112,9 @@ class StudyVisualizer:
         ax.set_xlim(-0.05, 1.05)
         ax.set_ylim(bottom=0)
 
-    def _render_reranker_panel(self, ax, plt, np):
+    def _render_reranker_panel(
+        self, ax: Axes, plt: ModuleType, np: ModuleType
+    ) -> None:
         rerank = [r for r in self._results if "reranker" in (r.study_phase or "")]
         if not rerank:
             ax.text(0.5, 0.5, "No reranker data", ha="center", va="center", transform=ax.transAxes)
@@ -2067,7 +2140,9 @@ class StudyVisualizer:
         ax.legend(loc="upper right", fontsize=_LEGEND_SIZE - 1, framealpha=0.9)
         _style_ax(ax, "Reranker: Recall / Precision / MRR", "Reranker", "Score", ylim=(0, 1.0))
 
-    def _render_decay_panel(self, ax, plt, np):
+    def _render_decay_panel(
+        self, ax: Axes, plt: ModuleType, np: ModuleType
+    ) -> None:
         decay_r = [r for r in self._results if "decay" in (r.study_phase or "") and r.lambda_value > 0]
         if not decay_r:
             decay_r = [r for r in self._results if r.lambda_value > 0]
@@ -2100,8 +2175,10 @@ class StudyVisualizer:
                 tc = "white" if v > 0.65 * vmax else "black"
                 ax.text(li, pi, f"{v:.3f}", ha="center", va="center", fontsize=7, color=tc)
 
-    def _render_per_dataset_panel(self, ax, plt, np):
-        by_ds: dict[str, list] = defaultdict(list)
+    def _render_per_dataset_panel(
+        self, ax: Axes, plt: ModuleType, np: ModuleType
+    ) -> None:
+        by_ds: dict[str, list[StudyRunResult]] = defaultdict(list)
         for r in self._results:
             ds = r.run_id.split(":")[0] if ":" in r.run_id else "default"
             by_ds[ds].append(r)
@@ -2129,7 +2206,9 @@ class StudyVisualizer:
         ax.legend(title="Strategy", loc="upper right", fontsize=_LEGEND_SIZE - 1, framealpha=0.9)
         _style_ax(ax, "Recall@K by Strategy — Per Dataset", "Dataset", "Recall@K", ylim=(0, 1.0))
 
-    def _render_leaderboard_panel(self, ax, plt, np):
+    def _render_leaderboard_panel(
+        self, ax: Axes, plt: ModuleType, np: ModuleType
+    ) -> None:
         """Leaderboard in the composite full-report panel.
 
         Splits the provided axes area into two side-by-side sub-plots:
@@ -2176,7 +2255,7 @@ class StudyVisualizer:
 
 # ─── Global style ─────────────────────────────────────────────────────────────
 
-def _set_rcparams(plt):
+def _set_rcparams(plt: ModuleType) -> None:
     plt.rcParams.update({
         "font.family":        "sans-serif",
         "font.sans-serif":    ["DejaVu Sans", "Arial", "Helvetica"],

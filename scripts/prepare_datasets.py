@@ -35,6 +35,8 @@ import argparse
 import os
 import sys
 import urllib.request
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 project_root = Path(__file__).parent.parent
@@ -91,7 +93,7 @@ def _convert_longmemeval(profile: str = "oracle") -> Path:
     from benchmark.gold.longmemeval_adapter import convert_longmemeval_to_gold
     src = DATA_DIR / "longmemeval" / _LONGMEMEVAL_PROFILE_FILES[profile]
     out = DATA_DIR / f"longmemeval_{profile}_gold.json"
-    convert_longmemeval_to_gold(src, out, f"longmemeval_{profile}", profile=profile)
+    convert_longmemeval_to_gold(src, out, f"longmemeval_{profile}")
     return out
 
 
@@ -158,7 +160,7 @@ def _generate_conflict_update() -> Path:
     return out
 
 
-CONVERSIONS: list[tuple[str, Path, callable, Path]] = [
+CONVERSIONS: list[tuple[str, Path | None, Callable[[], Path], Path]] = [
     # (name, required_source, converter_fn, output_path)
     ("longmemeval", DATA_DIR / "longmemeval" / "longmemeval_oracle.json", _convert_longmemeval, DATA_DIR / "longmemeval_oracle_gold.json"),
     ("squad",       DATA_DIR / "squad" / "squad_dev-v2.0.json",          _convert_squad,        DATA_DIR / "squad_gold.json"),
@@ -312,10 +314,12 @@ def do_convert(force: bool = False, longmemeval_profiles: list[str] | None = Non
     print("\n=== Converting to Gold Format ===\n")
     longmemeval_profiles = longmemeval_profiles or ["oracle"]
     conversions = [
-        (f"longmemeval-{profile}", DATA_DIR / "longmemeval" / _LONGMEMEVAL_PROFILE_FILES[profile], lambda profile=profile: _convert_longmemeval(profile), DATA_DIR / f"longmemeval_{profile}_gold.json")
+        conversion for conversion in CONVERSIONS if conversion[0] != "longmemeval"
+    ]
+    conversions[:0] = [
+        (f"longmemeval-{profile}", DATA_DIR / "longmemeval" / _LONGMEMEVAL_PROFILE_FILES[profile], partial(_convert_longmemeval, profile), DATA_DIR / f"longmemeval_{profile}_gold.json")
         for profile in longmemeval_profiles
     ]
-    conversions.extend(conversion for conversion in CONVERSIONS if conversion[0] != "longmemeval")
     for name, src, converter_fn, out in conversions:
         if out.exists() and not force:
             print(f"  ✓ Already converted: {out.name}  (use --force to regenerate)")

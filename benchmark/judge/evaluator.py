@@ -93,9 +93,13 @@ class EndToEndEvaluator:
                 from benchmark.memory.strategies.embeddings_strategy import (
                     _MODEL_CACHE,
                 )
+                from benchmark.resources.mlx_embedder import MLXEmbedder
+
                 for _k in list(_MODEL_CACHE.keys()):
-                    with contextlib.suppress(Exception):
-                        _MODEL_CACHE[_k].to("cpu")
+                    model = _MODEL_CACHE[_k]
+                    if not isinstance(model, MLXEmbedder):
+                        with contextlib.suppress(Exception):
+                            model.to("cpu")
                 _t.cuda.empty_cache()
             except Exception:
                 pass

@@ -1,6 +1,7 @@
 """Adapter for Retrieval + Reranking - neural reranking of retrieval results."""
 
 import time
+from importlib import import_module
 from typing import Any
 
 from benchmark.retrieval.metrics_utils import compute_metric_summary
@@ -22,11 +23,11 @@ class RetrievalRerankAdapter(RetrievalStrategy):
 
     name = "retrieval_rerank"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.retrieval_adapter = BM25Adapter()
         self.documents: dict[str, str] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0
@@ -57,7 +58,8 @@ class RetrievalRerankAdapter(RetrievalStrategy):
             # only needs transform() (O(C×V)) instead of fit_transform() (O(N×L×V))
             # on every query. The fallback is used on non-CUDA platforms (the common case).
             try:
-                from sklearn.feature_extraction.text import TfidfVectorizer
+                text_module: Any = import_module("sklearn.feature_extraction.text")
+                TfidfVectorizer = text_module.TfidfVectorizer
                 _all_texts = list(self.documents.values())
                 if _all_texts:
                     _vect = TfidfVectorizer(lowercase=True, stop_words="english")
@@ -167,8 +169,10 @@ class RetrievalRerankAdapter(RetrievalStrategy):
     ) -> list[dict[str, Any]]:
         """Fallback reranking using TF-IDF similarity."""
         try:
-            from sklearn.feature_extraction.text import TfidfVectorizer
-            from sklearn.metrics.pairwise import cosine_similarity
+            text_module: Any = import_module("sklearn.feature_extraction.text")
+            pairwise_module: Any = import_module("sklearn.metrics.pairwise")
+            TfidfVectorizer = text_module.TfidfVectorizer
+            cosine_similarity = pairwise_module.cosine_similarity
 
             # Use pre-fitted vectorizer (transform-only, no re-fit per query)
             # Falls back to fit_transform if vectorizer wasn't built in initialize().

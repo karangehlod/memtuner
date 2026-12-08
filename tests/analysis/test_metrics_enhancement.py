@@ -40,6 +40,7 @@ class TestStrategyEfficiency:
         assert eff.recall_per_latency > 0
         assert eff.recall_per_memory > 0
         assert 0.0 <= eff.efficiency_score <= 1.0
+        assert eff.rank == 0
 
     def test_efficiency_with_zero_latency(self):
         """Test handling of zero latency."""

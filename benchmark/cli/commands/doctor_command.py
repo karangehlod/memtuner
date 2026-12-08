@@ -14,7 +14,18 @@ No configuration required. Run this first to know what to expect.
 from __future__ import annotations
 
 import os
+from importlib import import_module
 from pathlib import Path
+from typing import Protocol, cast
+
+
+class _VirtualMemory(Protocol):
+    total: int
+    available: int
+
+
+class _PsutilModule(Protocol):
+    def virtual_memory(self) -> _VirtualMemory: ...
 
 
 def _section(title: str) -> None:
@@ -171,7 +182,7 @@ def run_doctor(verbose: bool = False, apply: bool = False) -> None:
 
     ram_gb = 0.0
     try:
-        import psutil
+        psutil = cast("_PsutilModule", import_module("psutil"))
         vm = psutil.virtual_memory()
         ram_gb = vm.total / 1024**3
         ram_avail_gb = vm.available / 1024**3

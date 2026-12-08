@@ -43,7 +43,8 @@ class WizardAdapter(DatasetAdapter):
         if not data:
             raise ValidationError("Wizard dataset is empty")
 
-        all_memories, all_queries = {}, []
+        all_memories: dict[int, list[GoldMemoryEvent]] = {}
+        all_queries = []
 
         for d_idx, dialogue in enumerate(data):
             try:

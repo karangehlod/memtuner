@@ -41,6 +41,7 @@ from benchmark.factory.bootstrap import bootstrap_retrieval_strategies
 from benchmark.factory.registry import MemoryModuleRegistry, RetrievalStrategyRegistry
 from benchmark.factory.resolver import ConfigResolver
 from benchmark.gold.oracle import GoldOracle
+from benchmark.gold.schema import GoldEvaluationCriteria
 from benchmark.memory.long_term.entity_store import EntityStore
 from benchmark.memory.long_term.episodic_store import EpisodicStore
 from benchmark.memory.long_term.preference_store import PreferenceStore
@@ -119,6 +120,7 @@ class BenchmarkComposer:
         dataset_override: Any | None = None,
         allow_strategy_fallback: bool = False,
         answer_evaluator: Any | None = None,
+        recall_k: int | None = None,
     ) -> ComposedBenchmark:
         """Compose a complete benchmark from configuration.
 
@@ -128,6 +130,7 @@ class BenchmarkComposer:
             dataset_override: Pre-loaded GoldDataset (for packs/tests).
             allow_strategy_fallback: If True, fall back to default scoring
                 on strategy failure. Default False (fail-fast).
+            recall_k: Optional evaluation K override; otherwise uses the dataset criterion.
 
         Returns:
             A ComposedBenchmark with all dependencies wired.
@@ -167,7 +170,7 @@ class BenchmarkComposer:
         # others — every multi-store config silently scored 0). Model weights
         # are cached by model name inside the strategies, so per-module
         # instances share the expensive parts.
-        def _strategy_factory():
+        def _strategy_factory() -> Any | None:
             return self._resolve_strategy(
                 config,
                 config.benchmark.retrieval_strategy,
@@ -199,7 +202,14 @@ class BenchmarkComposer:
         dataset = self._load_dataset(gold_oracle, dataset_path, dataset_override)
 
         # 6. Determine effective K from dataset
-        recall_k = dataset.evaluation_criteria.recall_k
+        if recall_k is None:
+            recall_k = dataset.evaluation_criteria.recall_k
+        else:
+            evaluation_criteria = GoldEvaluationCriteria(
+                recall_k=recall_k,
+                temporal_tolerance_days=dataset.evaluation_criteria.temporal_tolerance_days,
+            )
+            dataset = dataset.model_copy(update={"evaluation_criteria": evaluation_criteria})
 
         # 7. Build evaluators with dataset-driven K and actual corpus size
         _corpus_size = sum(len(e.memory_events) for e in dataset.events)

@@ -21,15 +21,15 @@ class BM25LAdapter(RetrievalStrategy):
 
     name = "bm25l"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
-        self.doc_lengths = []
+        self.doc_lengths: list[int] = []
         self.avg_doc_length = 0.0
-        self.tokenized_docs = []
+        self.tokenized_docs: list[list[str]] = []
         self.doc_tf: list[dict[str, int]] = []  # pre-computed term-frequency Counter per doc
         self.idf_scores: dict[str, float] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0

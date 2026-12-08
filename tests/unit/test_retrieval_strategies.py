@@ -163,6 +163,54 @@ class TestBM25Strategy:
         results = strategy.retrieve("user likes", top_k=3)
         assert all(isinstance(score, float) for _, score in results)
 
+    def test_reindex_rebuilds_when_content_changes_for_same_ids(self):
+        from benchmark.memory.strategies.bm25_strategy import BM25Strategy
+
+        strategy = BM25Strategy()
+        original = [
+            _make_memory("cache-content-a", "common mercury"),
+            _make_memory("cache-content-b", "common venus"),
+            _make_memory("cache-content-c", "common earth"),
+        ]
+        strategy.index(original)
+
+        updated = [
+            _make_memory("cache-content-a", "common neptune"),
+            _make_memory("cache-content-b", "common venus"),
+            _make_memory("cache-content-c", "common earth"),
+        ]
+        strategy.index(updated)
+
+        assert [memory_id for memory_id, _ in strategy.retrieve("neptune", top_k=1)] == [
+            "cache-content-a"
+        ]
+
+    def test_reindex_rebuilds_when_user_ownership_changes_for_same_ids(self):
+        from benchmark.memory.strategies.bm25_strategy import BM25Strategy
+
+        strategy = BM25Strategy()
+        strategy.index([
+            _make_memory("cache-user-a", "ordinary text", user_id="u1"),
+            _make_memory("cache-user-b", "quasar signal", user_id="u2"),
+            _make_memory("cache-user-c", "unrelated words", user_id="u2"),
+        ])
+        strategy.index([
+            _make_memory("cache-user-a", "ordinary text", user_id="u2"),
+            _make_memory("cache-user-b", "quasar signal", user_id="u1"),
+            _make_memory("cache-user-c", "unrelated words", user_id="u2"),
+        ])
+
+        assert [memory_id for memory_id, _ in strategy.retrieve(
+            "quasar", top_k=3, user_id="u1"
+        )] == ["cache-user-b"]
+
+
+@pytest.mark.unit
+def test_bm25l_strategy_name_matches_retrieval_strategy_contract():
+    from benchmark.memory.strategies.bm25l_strategy import BM25LStrategy
+
+    assert BM25LStrategy().name() == "bm25l"
+
 
 # ---------------------------------------------------------------------------
 # Embeddings Strategy
@@ -405,6 +453,17 @@ class TestApiEmbeddingsStrategy:
         results = strategy.retrieve("food", top_k=2)
         assert len(results) <= 2
 
+    def test_retrieve_returns_empty_when_norms_are_unavailable(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        sample_memories,
+    ):
+        strategy = self._make_strategy(monkeypatch, self._one_hot_embed)
+        strategy.index(sample_memories)
+        strategy._norms = None
+
+        assert strategy.retrieve("food") == []
+
     def test_user_isolation_no_cross_user_leakage(self, monkeypatch: pytest.MonkeyPatch, sample_memories):
         # Regression test: retrieve() previously never populated the user
         # mask cache, so user_id filtering silently never applied and
@@ -512,3 +571,38 @@ class TestUserMaskCacheInvalidation:
         strategy.index(day2)
         results = strategy.retrieve("hiking", top_k=5, user_id="u1")  # must not raise
         assert any(mem_id == "M-005" for mem_id, _ in results)
+
+
+@pytest.mark.unit
+def test_crossencoder_rerank_passes_tuple_pairs(monkeypatch):
+    from benchmark.memory.strategies import llm_rerank_strategy
+
+    class StubCrossEncoder:
+        received_pairs = None
+
+        def predict(self, pairs, **kwargs):
+            self.received_pairs = pairs
+            return np.array([0.0])
+
+    model = StubCrossEncoder()
+    monkeypatch.setattr(llm_rerank_strategy, "_get_crossencoder", lambda _: model)
+    strategy = llm_rerank_strategy.LLMRerankStrategy(model_name="test-model")
+    memory = _make_memory("M-001", "User likes hiking")
+    strategy._memories[memory.id] = memory
+
+    results = strategy._crossencoder_rerank("hiking", [(memory.id, 0.5)])
+
+    assert model.received_pairs == [("hiking", memory.content)]
+    assert results == [(memory.id, 0.5)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("provider", ["hf_inference", "ollama"])
+def test_build_client_rejects_provider_without_base_url(provider):
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+
+    strategy = LLMRerankStrategy()
+    strategy._provider = provider
+
+    with pytest.raises(RuntimeError, match="base URL is not configured"):
+        strategy._build_client()

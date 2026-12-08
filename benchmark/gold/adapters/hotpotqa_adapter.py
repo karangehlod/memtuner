@@ -43,7 +43,8 @@ class HotpotQAAdapter(DatasetAdapter):
         if not data:
             raise ValidationError("HotpotQA dataset is empty")
 
-        all_memories, all_queries = {}, []
+        all_memories: dict[int, list[GoldMemoryEvent]] = {}
+        all_queries = []
 
         for q_idx, item in enumerate(data[:5000]):
             try:

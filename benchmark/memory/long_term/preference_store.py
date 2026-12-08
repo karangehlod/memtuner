@@ -7,7 +7,9 @@ Only accepts memories with type PREFERENCE.
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+from typing import Any
 
+from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 from benchmark.memory.long_term.base_store import BaseLongTermStore
 from benchmark.models.memory_event import MemoryEvent, MemoryType
 from benchmark.models.query import ReadQuery
@@ -35,9 +37,9 @@ class PreferenceStore(BaseLongTermStore):
         pruning_strategy: str = "score_threshold",
         pruning_threshold: float = 0.35,
         module_name: str | None = None,
-        retrieval_strategy: object | None = None,
+        retrieval_strategy: RetrievalStrategy | None = None,
         allow_strategy_fallback: bool = False,
-        **kwargs: object,
+        **kwargs: Any,
     ) -> None:
         """Initialize the preference store.
 

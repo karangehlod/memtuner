@@ -30,6 +30,10 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from benchmark.workload.scheduler import MatrixRunResult
 
 
 def build_lambda_steps(lam_min: float, lam_max: float, lam_step: float) -> list[float]:
@@ -192,9 +196,9 @@ Examples:
     _log_file = open(progress_log_path, "w", buffering=1, encoding="utf-8")  # line-buffered  # noqa: SIM115
 
     total_cells = len(cells)  # noqa: F841
-    _t_first_cell = [None]  # track ETA after first cell
+    _t_first_cell = [0.0]  # track ETA after first cell
 
-    def _progress(completed: int, total: int, result) -> None:
+    def _progress(completed: int, total: int, result: MatrixRunResult) -> None:
         elapsed_so_far = time.monotonic() - t0
         if completed == 1:
             _t_first_cell[0] = elapsed_so_far

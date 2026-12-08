@@ -14,14 +14,45 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import import_module
+from typing import Protocol, cast
 
 
-def _try_import_psutil():
+class _MemoryInfo(Protocol):
+    rss: int
+
+
+class _VirtualMemory(Protocol):
+    available: int
+
+
+class _IoCounters(Protocol):
+    read_bytes: int
+    write_bytes: int
+
+
+class _PsutilProcess(Protocol):
+    def cpu_percent(self, interval: float | None = ...) -> float: ...
+
+    def io_counters(self) -> _IoCounters: ...
+
+    def memory_info(self) -> _MemoryInfo: ...
+
+
+class _Psutil(Protocol):
+    AccessDenied: type[Exception]
+    Process: Callable[[int], _PsutilProcess]
+
+    def cpu_percent(self, interval: float | None = ...) -> float: ...
+
+    def virtual_memory(self) -> _VirtualMemory: ...
+
+
+def _try_import_psutil() -> _Psutil | None:
     try:
-        import psutil
-
-        return psutil
+        return cast("_Psutil", import_module("psutil"))
     except ImportError:
         return None
 
@@ -53,7 +84,7 @@ class ResourceReport:
     platform: str = ""
     error: str = ""  # Non-empty if tracking failed (psutil unavailable)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, float | int | str]:
         return {
             "peak_ram_mb": round(self.peak_ram_mb, 2),
             "avg_ram_mb": round(self.avg_ram_mb, 2),
@@ -84,14 +115,14 @@ class ResourceTracker:
         report = tracker.report()
     """
 
-    def __init__(self, interval_seconds: float = 0.5):
+    def __init__(self, interval_seconds: float = 0.5) -> None:
         """Initialize resource tracker.
 
         Args:
             interval_seconds: Polling interval in seconds.
         """
         self._interval = interval_seconds
-        self._psutil = _try_import_psutil()
+        self._psutil: _Psutil | None = _try_import_psutil()
         self._snapshots: list[ResourceSnapshot] = []
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -100,7 +131,7 @@ class ResourceTracker:
         self._start_disk_read = 0.0
         self._start_disk_write = 0.0
         self._use_process_io = False
-        self._process = None
+        self._process: _PsutilProcess | None = None
 
     def start(self) -> None:
         """Start resource tracking in a background thread."""
@@ -147,7 +178,12 @@ class ResourceTracker:
         self.start()
         return self
 
-    def __exit__(self, *args) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object | None,
+    ) -> None:
         self.stop()
 
     def report(self) -> ResourceReport:

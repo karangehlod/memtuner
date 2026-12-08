@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -11,10 +12,10 @@ if TYPE_CHECKING:
 _REGISTRY: dict[str, type[BenchmarkPack]] = {}
 
 
-def register_pack(name: str):
+def register_pack(name: str) -> Callable[[type[BenchmarkPack]], type[BenchmarkPack]]:
     """Decorator to register a benchmark pack class."""
 
-    def decorator(cls: type[BenchmarkPack]):
+    def decorator(cls: type[BenchmarkPack]) -> type[BenchmarkPack]:
         _REGISTRY[name] = cls
         return cls
 
@@ -54,7 +55,7 @@ class PackRegistry:
 
 
 # Import packs to trigger registration
-def _auto_register():
+def _auto_register() -> None:
     """Import all pack modules to trigger @register_pack decorators."""
     import benchmark.packs.locomo.adapter
     import benchmark.packs.longmemeval.adapter

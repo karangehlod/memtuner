@@ -168,7 +168,7 @@ cli.add_command(locomo_group, "locomo")
 
 @cli.command("study", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
 @click.argument("study_args", nargs=-1, type=click.UNPROCESSED)
-def study_cmd(study_args: tuple) -> None:
+def study_cmd(study_args: tuple[str, ...]) -> None:
     """Run the 5-phase adaptive study benchmark (wraps study_runner.py).
 
     All flags are forwarded directly to study_runner. Run with --help to
@@ -238,7 +238,7 @@ def prepare_datasets_cmd(download: bool, convert: bool, status: bool) -> None:
         sys.path.insert(0, _scripts_dir)
     import prepare_datasets as _pd
     if download:
-        _pd.do_download()
+        _pd.do_download(["oracle"])
     if convert:
         _pd.do_convert()
     if not download and not convert:
@@ -289,7 +289,7 @@ def reports_cmd(output_dir: str | None, no_plots: bool) -> None:
               help="Output directory.")
 @click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
 def grid_search_cmd(dataset: str, mode: str, workers: int | None,
-                    output_dir: str, extra_args: tuple) -> None:
+                    output_dir: str, extra_args: tuple[str, ...]) -> None:
     """Run a full 3D grid search (memory × strategy × decay).
 
     Tests ALL memory types × ALL retrieval strategies × ALL decay policies
@@ -322,7 +322,7 @@ def grid_search_cmd(dataset: str, mode: str, workers: int | None,
 @click.option("--workers", "-w", type=int, default=None)
 @click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
 def matrix_cmd(gold_dataset: str, mode: str, workers: int | None,
-               extra_args: tuple) -> None:
+               extra_args: tuple[str, ...]) -> None:
     """Run the full 3D benchmark matrix (memory × strategy × decay).
 
     \b
@@ -349,7 +349,7 @@ def matrix_cmd(gold_dataset: str, mode: str, workers: int | None,
 @click.option("--dpi", type=int, default=150,
               help="Plot resolution (default: 150 dpi; use 300 for publication).")
 @click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
-def plots_cmd(output_dir: str, dpi: int, extra_args: tuple) -> None:
+def plots_cmd(output_dir: str, dpi: int, extra_args: tuple[str, ...]) -> None:
     """Generate publication-quality PNG charts from benchmark results.
 
     Scans data/output/ for completed runs and writes PNG charts to
@@ -379,7 +379,7 @@ def plots_cmd(output_dir: str, dpi: int, extra_args: tuple) -> None:
               help="Output directory.")
 @click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
 def compare_strategies_cmd(gold_dataset: str, output_dir: str,
-                            extra_args: tuple) -> None:
+                            extra_args: tuple[str, ...]) -> None:
     """Compare retrieval strategies head-to-head on the same dataset.
 
     Runs all available strategies on the same gold dataset and produces
@@ -409,7 +409,7 @@ def compare_strategies_cmd(gold_dataset: str, output_dir: str,
               help="Retrieval strategy to test (default: bm25).")
 @click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
 def diagnose_cmd(gold_dataset: str, memory_type: str, strategy: str,
-                 extra_args: tuple) -> None:
+                 extra_args: tuple[str, ...]) -> None:
     """Run a single benchmark cell and print full diagnostic output.
 
     Useful for debugging why a specific configuration fails or

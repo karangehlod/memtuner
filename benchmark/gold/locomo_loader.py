@@ -178,7 +178,7 @@ _ENTITY_RE = re.compile(
 )
 
 
-def _normalize_qa(sample: dict) -> list[dict]:
+def _normalize_qa(sample: dict[str, Any]) -> list[dict[str, Any]]:
     """Return QA annotations as a list of {question, answer, ...} dicts.
 
     Real LoCoMo files use a list of dicts (with optional 'evidence'); minimal

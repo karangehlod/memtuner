@@ -19,7 +19,7 @@ class SemanticStoreAdapter(MemoryAdapter):
 
     name = "semantic_store"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.topics: dict[str, list[dict[str, Any]]] = {}
         self.concept_index: dict[str, list[str]] = {}
         self._per_query_results: list[list[dict[str, Any]]] = []

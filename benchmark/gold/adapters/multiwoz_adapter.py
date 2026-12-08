@@ -46,7 +46,8 @@ class MultiWOZAdapter(DatasetAdapter):
         if not data:
             raise ValidationError("MultiWOZ dataset is empty")
 
-        all_memories, all_queries = {}, []
+        all_memories: dict[int, list[GoldMemoryEvent]] = {}
+        all_queries = []
 
         for d_idx, (_dialogue_id, dialogue) in enumerate(data.items()):
             try:

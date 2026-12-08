@@ -17,7 +17,7 @@ class CostPoint:
     precision: float
     latency_ms: float
     estimated_cost_per_query: float
-    config: dict
+    config: dict[str, object]
 
 
 def find_cheapest_above_threshold(

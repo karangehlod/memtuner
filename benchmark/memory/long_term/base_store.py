@@ -17,6 +17,7 @@ import time as time_module
 from abc import abstractmethod
 
 from benchmark.memory.interfaces.reader import MemoryReader
+from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 from benchmark.memory.interfaces.writer import MemoryWriter
 from benchmark.models.memory_event import MemoryEvent
 from benchmark.models.query import ReadQuery
@@ -51,7 +52,7 @@ class BaseLongTermStore(MemoryWriter, MemoryReader):
         decay_type: str = "exponential",
         decay_lambda: float = 0.05,
         pruning_threshold: float = 0.35,
-        retrieval_strategy: object | None = None,
+        retrieval_strategy: RetrievalStrategy | None = None,
         allow_strategy_fallback: bool = False,
         decay_ranking_alpha: float = 0.0,
         archival_floor: float | None = 0.65,

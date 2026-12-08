@@ -8,9 +8,12 @@ Usage:
         module.write_on_day(event, day)  # Type-safe, IDE-aware
 """
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from benchmark.models.memory_event import MemoryEvent
+
+if TYPE_CHECKING:
+    from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 
 
 @runtime_checkable
@@ -70,6 +73,14 @@ class MemoryScoreComputer(Protocol):
         """
         ...
 
+    def get_memory_scores(self, day: int) -> dict[str, float]:
+        """Return current scores for memories at the given simulated day."""
+        ...
+
+    def prune(self, memory_ids: list[str]) -> int:
+        """Remove the selected memories and return the number removed."""
+        ...
+
 
 @runtime_checkable
 class StrategyContaining(Protocol):
@@ -80,7 +91,7 @@ class StrategyContaining(Protocol):
     """
 
     @property
-    def strategy(self) -> "RetrievalStrategy":  # noqa: F821
+    def strategy(self) -> "RetrievalStrategy":
         """Get the underlying retrieval strategy.
 
         Returns:

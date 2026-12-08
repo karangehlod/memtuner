@@ -91,6 +91,6 @@ def record_metric(name: str, value: float, attributes: dict[str, str] | None = N
         return
 
     if hasattr(instrument, "set"):
-        instrument.set(value, attributes=attributes)  # type: ignore[union-attr]
+        instrument.set(value, attributes=attributes)
     elif hasattr(instrument, "record"):
-        instrument.record(value, attributes=attributes)  # type: ignore[union-attr]
+        instrument.record(value, attributes=attributes)

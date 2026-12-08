@@ -33,8 +33,12 @@ import hashlib
 import itertools
 import math
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 from benchmark.workload.matrix import ARCHIVAL_FLOORS, LAMBDA_STEPS, DecaySpec
+
+if TYPE_CHECKING:
+    from benchmark.workload.study_scheduler import StudyRunResult
 
 # ─── Algorithmic sweep constants (not model lists — those live in configs/study_defaults.yaml) ──
 
@@ -171,8 +175,9 @@ class StudyCell:
             # IDs (checkpoints, quarantined grids) remain stable.
             + (f":{self.backend}" if self.backend != "native" else "")
         )
-        object.__setattr__(self, "_cell_id_cache", hashlib.md5(key.encode()).hexdigest()[:12])
-        return self._cell_id_cache
+        cell_id = hashlib.md5(key.encode()).hexdigest()[:12]
+        object.__setattr__(self, "_cell_id_cache", cell_id)
+        return cell_id
 
     @property
     def label(self) -> str:
@@ -203,7 +208,7 @@ class StudyCell:
             return "hybrid"
         return self.retrieval_strategy  # bm25, recency, llm_rerank pass through
 
-    def to_config_dict(self, evaluation_horizon: int) -> dict:
+    def to_config_dict(self, evaluation_horizon: int) -> dict[str, Any]:
         """Build BenchmarkConfig-compatible dict for this cell."""
         if self.backend != "native":
             return self._external_backend_config_dict(evaluation_horizon)
@@ -217,7 +222,7 @@ class StudyCell:
             memory_modules = [f"{self.memory_type}_store"]
         internal_strategy = self._internal_retrieval_strategy()
 
-        retrieval: dict = {}
+        retrieval: dict[str, Any] = {}
 
         if internal_strategy == "embeddings":
             retrieval["embeddings"] = {"model_name": self.embedding_model}
@@ -277,7 +282,7 @@ class StudyCell:
             "answering": {"enabled": False, "model": ""},
         }
 
-    def _external_backend_config_dict(self, evaluation_horizon: int) -> dict:
+    def _external_backend_config_dict(self, evaluation_horizon: int) -> dict[str, Any]:
         """Config for an external arena backend (mem0, zep, letta, …).
 
         The external system owns retrieval, embeddings, and lifecycle, so no
@@ -311,7 +316,7 @@ class StudyCell:
             "answering": {"enabled": False, "model": ""},
         }
 
-    def to_summary_dict(self) -> dict:
+    def to_summary_dict(self) -> dict[str, Any]:
         import os as _os
         top_k = int(_os.environ.get("BENCHMARK_RECALL_K", "10"))
         return {
@@ -345,6 +350,60 @@ class StudyCell:
         }
 
 
+def build_final_test_cell(
+    selected: StudyRunResult,
+    holdout_fraction: float,
+    ollama_base_url: str,
+    seed: int | None = None,
+) -> StudyCell:
+    """Clone the selected configuration and replace its query window and optional seed."""
+    return StudyCell(
+        memory_type=selected.memory_type,
+        retrieval_strategy=selected.retrieval_strategy,
+        decay=DecaySpec(
+            policy=selected.decay_policy,
+            lambda_value=selected.lambda_value,
+            pruning_threshold=selected.pruning_threshold,
+            ranking_alpha=selected.ranking_alpha,
+            archival_floor=selected.archival_floor,
+            archival_day_threshold=selected.archival_day_threshold,
+            tiered_working_days=selected.tiered_working_days,
+        ),
+        workload_profile=selected.workload_profile,
+        embedding_model=selected.embedding_model,
+        embedding_backend=selected.embedding_backend,
+        bm25_weight=selected.bm25_weight,
+        reranker_model=selected.reranker_model,
+        ollama_base_url=ollama_base_url,
+        test_holdout_fraction=holdout_fraction,
+        query_start_fraction=1.0 - holdout_fraction,
+        query_end_fraction=1.0,
+        seed=selected.seed if seed is None else seed,
+        study_phase="final_test",
+        backend=selected.backend,
+    )
+
+
+def build_final_test_cells(
+    selected: StudyRunResult,
+    seeds: list[int],
+    holdout_fraction: float,
+    ollama_base_url: str,
+) -> list[StudyCell]:
+    """Create one final-test cell per configured seed for a selected configuration."""
+    if not seeds:
+        raise ValueError("At least one seed is required for final testing.")
+    return [
+        build_final_test_cell(
+            selected,
+            holdout_fraction=holdout_fraction,
+            ollama_base_url=ollama_base_url,
+            seed=seed,
+        )
+        for seed in seeds
+    ]
+
+
 class StudyExpander:
     """Expands the study into 5 focused phases.
 
@@ -373,7 +432,7 @@ class StudyExpander:
         self._query_start_fraction = query_start_fraction
         self._query_end_fraction = query_end_fraction
 
-    def _cell(self, **kwargs) -> StudyCell:
+    def _cell(self, **kwargs: Any) -> StudyCell:
         return StudyCell(
             workload_profile=self._profile,
             seed=self._seed,
@@ -635,7 +694,7 @@ class StudyExpander:
         best_embedding_backend: str = DEFAULT_EMBEDDING_BACKEND,
         best_policy: str = "exponential",
         best_lambda: float = 0.01,
-        archival_floors: list | None = None,
+        archival_floors: list[float | None] | None = None,
         bm25_weight: float | None = None,
     ) -> list[StudyCell]:
         """Sweep archival_floor to measure its effect on old-memory retrieval.
@@ -751,7 +810,7 @@ class StudyExpander:
                     cells.append(c)
         return cells
 
-    def describe(self, cells: list[StudyCell]) -> dict:
+    def describe(self, cells: list[StudyCell]) -> dict[str, Any]:
         # Single pass over cells — replaces 8 separate set-comprehension passes.
         by_phase: dict[str, int] = {}
         mem_types: set[str] = set()

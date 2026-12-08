@@ -25,12 +25,12 @@ class CascadingAdapter(RetrievalStrategy):
 
     name = "cascading"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.sparse_adapter = BM25Adapter()
         self.dense_adapter = LearnedDenseAdapter()
         self.documents: dict[str, str] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0

@@ -5,13 +5,18 @@ Scalable to millions of memories.
 
 Latency: 10-50ms | Cost: Low | Accuracy: Excellent | Setup: 2 hours
 """
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING:
     import psycopg2
     from psycopg2.extras import execute_values
-except ImportError:
-    psycopg2 = None
-    execute_values = None
+else:
+    try:
+        import psycopg2
+        from psycopg2.extras import execute_values
+    except ImportError:
+        psycopg2 = None
+        execute_values = None
 
 from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 from benchmark.models.memory_event import MemoryEvent

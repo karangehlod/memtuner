@@ -7,11 +7,20 @@ from 100 → 1K → 10K → 100K memories. Helps predict production behavior.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
 from benchmark.models.memory_event import MemoryEvent, MemoryType
 from benchmark.models.query import ReadQuery, ReadQueryContext
+from benchmark.models.response import ReadResponse
+
+
+class _ScalingStore(Protocol):
+    def write_on_day(self, event: MemoryEvent, day: int) -> None: ...
+
+    def read(self, query: ReadQuery) -> ReadResponse: ...
 
 
 @dataclass(frozen=True)
@@ -27,7 +36,7 @@ class ScalingPoint:
 
 
 def run_scaling_test(
-    store_factory,
+    store_factory: Callable[[], _ScalingStore],
     gold_memories: list[tuple[str, str, float]],
     queries: list[tuple[str, list[str]]],
     scale_points: list[int] | None = None,

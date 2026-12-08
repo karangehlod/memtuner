@@ -1,6 +1,7 @@
 """Adapter for ANN - Approximate Nearest Neighbor dense retrieval."""
 
 import time
+from importlib import import_module
 from typing import Any
 
 from benchmark.retrieval.metrics_utils import compute_metric_summary
@@ -20,13 +21,13 @@ class ANNAdapter(RetrievalStrategy):
 
     name = "ann"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
-        self.embeddings = None
-        self.index = None
-        self.doc_ids = []
+        self.embeddings: Any = None
+        self.index: Any = None
+        self.doc_ids: list[str] = []
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0
@@ -40,7 +41,7 @@ class ANNAdapter(RetrievalStrategy):
 
             # Try FAISS
             try:
-                import faiss
+                import_module("faiss")
                 import numpy as np
 
                 self.use_faiss = True
@@ -61,7 +62,7 @@ class ANNAdapter(RetrievalStrategy):
 
             # Generate embeddings and build index
             if self.use_faiss:
-                import faiss
+                faiss: Any = import_module("faiss")
                 import numpy as np
                 from sentence_transformers import SentenceTransformer
 

@@ -6,6 +6,7 @@ Tests CLI commands end-to-end using click's CliRunner.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +17,27 @@ import benchmark.cli.commands.analyze_command as analyze_module
 from benchmark.cli.main import cli
 
 CONFIGS_DIR = Path(__file__).resolve().parents[2] / "configs"
+
+
+@pytest.mark.integration
+def test_prepare_datasets_download_uses_default_longmemeval_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selected_profiles: list[list[str]] = []
+
+    def do_download(longmemeval_profiles: list[str]) -> None:
+        selected_profiles.append(longmemeval_profiles)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "prepare_datasets",
+        SimpleNamespace(do_download=do_download),
+    )
+
+    result = CliRunner().invoke(cli, ["prepare-datasets", "--download"])
+
+    assert result.exit_code == 0, result.output
+    assert selected_profiles == [["oracle"]]
 
 
 @pytest.mark.integration

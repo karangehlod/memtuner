@@ -11,9 +11,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
 from benchmark.models.memory_event import MemoryEvent, MemoryType
 from benchmark.models.query import ReadQuery, ReadQueryContext
+from benchmark.models.response import ReadResponse
+
+
+class _InterferenceStore(Protocol):
+    def write_on_day(self, event: MemoryEvent, day: int) -> None: ...
+
+    def read(self, query: ReadQuery) -> ReadResponse: ...
 
 
 @dataclass(frozen=True)
@@ -25,11 +33,11 @@ class InterferenceResult:
     isolation_rate: float  # 1.0 = perfect isolation
     users_tested: int
     memories_per_user: int
-    details: list[dict]
+    details: list[dict[str, object]]
 
 
 def run_interference_test(
-    store,
+    store: _InterferenceStore,
     num_users: int = 10,
     memories_per_user: int = 50,
     queries_per_user: int = 20,

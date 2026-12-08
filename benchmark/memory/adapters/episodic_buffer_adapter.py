@@ -20,8 +20,8 @@ class EpisodicBufferAdapter(MemoryAdapter):
 
     name = "episodic_buffer"
 
-    def __init__(self):
-        self.buffer: deque = deque()
+    def __init__(self) -> None:
+        self.buffer: deque[dict[str, Any]] = deque()
         self._per_query_results: list[list[dict[str, Any]]] = []
         self.write_times: list[float] = []
         self.query_times: list[float] = []

@@ -54,6 +54,7 @@ class StrategyEfficiency:
     recall_per_latency: float = 0.0  # Recall / (latency in seconds)
     recall_per_memory: float = 0.0  # Recall / memory_mb
     efficiency_score: float = 0.0  # Combined score (0-1)
+    rank: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""

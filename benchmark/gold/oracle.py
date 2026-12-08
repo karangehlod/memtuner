@@ -37,7 +37,7 @@ class GoldOracle:
     def __init__(self) -> None:
         """Initialize an empty gold oracle."""
         self._datasets: dict[str, GoldDataset] = {}
-        self._normalization_metadata: dict[str, dict] = {}
+        self._normalization_metadata: dict[str, dict[str, Any]] = {}
         # O(1) lookup indices keyed by scenario name, built in load_dataset()
         self._query_index: dict[str, dict[tuple[int, str], GoldExpectedResult]] = {}
         self._day_index: dict[str, dict[int, list[GoldQuery]]] = {}
@@ -82,7 +82,7 @@ class GoldOracle:
         self._build_indices(dataset)
         return dataset
 
-    def get_normalization_metadata(self, scenario_name: str) -> dict:
+    def get_normalization_metadata(self, scenario_name: str) -> dict[str, Any]:
         """Return timestamp-normalization metadata for a loaded scenario.
 
         Args:

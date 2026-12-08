@@ -12,6 +12,10 @@ It:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from benchmark.workload.scheduler import MatrixRunResult
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,7 @@ class MatrixRanker:
     def __init__(self, thresholds: QualityThresholds | None = None):
         self._thresholds = thresholds or QualityThresholds()
 
-    def rank(self, results: list) -> list[Recommendation]:
+    def rank(self, results: list[MatrixRunResult]) -> list[Recommendation]:
         """Rank all successful results.
 
         Args:
@@ -90,14 +94,16 @@ class MatrixRanker:
             )
         return recommendations
 
-    def best_production_config(self, results: list) -> Recommendation | None:
+    def best_production_config(
+        self, results: list[MatrixRunResult]
+    ) -> Recommendation | None:
         """Return the top-ranked config that meets all quality thresholds."""
         for rec in self.rank(results):
             if rec.meets_thresholds:
                 return rec
         return None
 
-    def _meets_thresholds(self, r) -> bool:
+    def _meets_thresholds(self, r: MatrixRunResult) -> bool:
         t = self._thresholds
         return (
             r.recall_at_k >= t.min_recall
@@ -106,7 +112,7 @@ class MatrixRanker:
             and r.peak_ram_mb <= t.max_peak_ram_mb
         )
 
-    def _explain(self, r, meets: bool) -> str:
+    def _explain(self, r: MatrixRunResult, meets: bool) -> str:
         t = self._thresholds
         parts = []
 
@@ -155,7 +161,9 @@ class MatrixRanker:
 class MatrixExplainer:
     """Explains differences between two configurations."""
 
-    def compare(self, a, b) -> str:
+    def compare(
+        self, a: MatrixRunResult, b: MatrixRunResult
+    ) -> str:
         """Generate a plain-language comparison of two MatrixRunResults."""
         lines = []
         lines.append("Comparing:")

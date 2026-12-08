@@ -11,9 +11,10 @@ Usage:
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 
@@ -34,6 +35,20 @@ from benchmark.observability.logger import get_logger, log_decision
 from benchmark.resources.tracker import ResourceTracker
 
 logger = get_logger(__name__)
+
+
+def _runner_scenarios(scenarios: Iterable[BenchmarkScenario]) -> list[BenchmarkScenario]:
+    runner_scenarios: list[BenchmarkScenario] = []
+    runner_scenarios.extend(scenarios)
+    return runner_scenarios
+
+if TYPE_CHECKING:
+    import numpy as np
+    from matplotlib.axes import Axes
+    from numpy.typing import NDArray
+
+    from benchmark.packs.base import BenchmarkPack
+    from benchmark.scenario.base import BenchmarkScenario
 
 
 def _parse_model_list(raw: str | None) -> list[str]:
@@ -69,14 +84,18 @@ def _label_for_model(model_id: str) -> str:
     }
     return labels.get(model_id, f"Custom ({model_id})")
 
-def _analysis_defaults_config(pack: str | None):
+def _analysis_defaults_config(pack: str | None) -> BenchmarkConfig:
     del pack  # per-pack config files (locomo.yaml, longmemeval.yaml) were removed;
     # this only needs default provider settings, which BenchmarkConfig's own
     # pydantic defaults already supply — no file to keep in sync with the schema.
     return BenchmarkConfig()
 
 
-def _resolve_pack_data_dir(pack_name: str, pack_instance, explicit_data_dir: str | None) -> Path:
+def _resolve_pack_data_dir(
+    pack_name: str,
+    pack_instance: BenchmarkPack,
+    explicit_data_dir: str | None,
+) -> Path:
     if explicit_data_dir:
         return Path(explicit_data_dir)
 
@@ -142,7 +161,7 @@ def _api_embeddings_models() -> list[str]:
     return []
 
 
-def _validated_provider_settings(config) -> dict[str, Any]:
+def _validated_provider_settings(config: BenchmarkConfig) -> dict[str, Any]:
     retrieval_config = config.benchmark.retrieval
     reranker_config = config.benchmark.reranker
 
@@ -315,7 +334,11 @@ def analyze_benchmark(
     }
     first_run_plan = None
     first_config_snapshot = None
-    decay_response = {"formula": "exp(-lambda * age_days)", "age_days": [], "curves": []}
+    decay_response: dict[str, Any] = {
+        "formula": "exp(-lambda * age_days)",
+        "age_days": [],
+        "curves": [],
+    }
     interference = None
     gold_dataset = None
     pack_metadata = None
@@ -490,7 +513,10 @@ def analyze_benchmark(
 
         _ensure_partial_protocol_artifacts()
 
-        def _base_config(strategy_name: str, retrieval_overrides: dict | None = None) -> dict:
+        def _base_config(
+            strategy_name: str,
+            retrieval_overrides: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
             benchmark_config = {
                 "evaluation_horizon": 30,
                 "seed": seed,
@@ -579,7 +605,7 @@ def analyze_benchmark(
                         allow_strategy_fallback=True,
                     )
                     _append_progress(f"strategy_composed:{strategy_name}")
-                    result = composed.runner.run(composed.scenarios)
+                    result = composed.runner.run(_runner_scenarios(composed.scenarios))
                     _append_progress(f"strategy_run_done:{strategy_name}")
                     elapsed = time.monotonic() - start
                     if first_run_plan is None:
@@ -653,7 +679,7 @@ def analyze_benchmark(
                         dataset_override=gold_dataset,
                         allow_strategy_fallback=True,
                     )
-                    result = composed.runner.run(composed.scenarios)
+                    result = composed.runner.run(_runner_scenarios(composed.scenarios))
                     elapsed = time.monotonic() - start
                     sr = result.scenario_results[0]
                     entry = {
@@ -718,7 +744,7 @@ def analyze_benchmark(
                         dataset_override=gold_dataset,
                         allow_strategy_fallback=True,
                     )
-                    result = composed.runner.run(composed.scenarios)
+                    result = composed.runner.run(_runner_scenarios(composed.scenarios))
                     elapsed = time.monotonic() - start
                     sr = result.scenario_results[0]
                     entry = {
@@ -769,7 +795,7 @@ def analyze_benchmark(
                     allow_strategy_fallback=True,
                 )
                 _append_progress("reranker_model_testing:runner_start")
-                result = composed.runner.run(composed.scenarios)
+                result = composed.runner.run(_runner_scenarios(composed.scenarios))
                 _append_progress("reranker_model_testing:runner_done")
                 elapsed = time.monotonic() - start
                 sr = result.scenario_results[0]
@@ -931,7 +957,7 @@ def analyze_benchmark(
                     config = load_config_from_dict(config_dict)
                     composer = BenchmarkComposer()
                     composed = composer.compose(config=config, dataset_override=gold_dataset, allow_strategy_fallback=True)
-                    result = composed.runner.run(composed.scenarios)
+                    result = composed.runner.run(_runner_scenarios(composed.scenarios))
                     sr = result.scenario_results[0]
                     decay_results.append(
                         {
@@ -1052,7 +1078,11 @@ def analyze_benchmark(
                     recall_heatmap[ti, li] = r["recall"] * 100
                     precision_heatmap[ti, li] = r["precision"] * 100
 
-                def draw_heatmap(ax, values, title):
+                def draw_heatmap(
+                    ax: Axes,
+                    values: NDArray[np.float64],
+                    title: str,
+                ) -> None:
                     image = ax.imshow(values, aspect="auto", cmap="YlOrRd_r", origin="lower")
                     ax.set_xticks(range(len(lambdas_unique)))
                     ax.set_xticklabels([f"{value:.2f}" for value in lambdas_unique])
@@ -1130,12 +1160,24 @@ def analyze_benchmark(
 
                 if strategy_results:
                     fig, ax = plt.subplots(figsize=(10, 6))
-                    x = np.arange(len(strategy_results))
+                    strategy_positions = np.arange(len(strategy_results))
                     recalls = [row["recall"] * 100 for row in strategy_results]
                     precisions = [row["precision"] * 100 for row in strategy_results]
-                    ax.bar(x - 0.18, recalls, width=0.36, label="Recall@K", color="steelblue")
-                    ax.bar(x + 0.18, precisions, width=0.36, label="Precision@K", color="coral")
-                    ax.set_xticks(x)
+                    ax.bar(
+                        strategy_positions - 0.18,
+                        recalls,
+                        width=0.36,
+                        label="Recall@K",
+                        color="steelblue",
+                    )
+                    ax.bar(
+                        strategy_positions + 0.18,
+                        precisions,
+                        width=0.36,
+                        label="Precision@K",
+                        color="coral",
+                    )
+                    ax.set_xticks(strategy_positions)
                     ax.set_xticklabels([row["strategy"] for row in strategy_results], rotation=15)
                     ax.set_ylabel("Percent")
                     ax.set_title("Strategy Recall vs Precision")

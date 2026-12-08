@@ -91,7 +91,7 @@ class LongMemEvalAdapter(DatasetAdapter):
         # Parse questions into memories and queries
         all_memories: dict[int, list[GoldMemoryEvent]] = {}
         all_queries: list[GoldQuery] = []
-        user_ids = set()
+        user_ids: set[str] = set()
 
         for q_idx, question_item in enumerate(data):
             try:
@@ -309,7 +309,12 @@ class LongMemEvalAdapter(DatasetAdapter):
         if isinstance(session_text, str):
             content = session_text
         elif isinstance(session_text, dict):
-            content = session_text.get("text", session_text.get("content", str(session_text)))
+            candidate_content = session_text.get(
+                "text", session_text.get("content", str(session_text))
+            )
+            if not isinstance(candidate_content, str):
+                return None
+            content = candidate_content
         else:
             content = str(session_text)
 
@@ -331,7 +336,7 @@ class LongMemEvalAdapter(DatasetAdapter):
 
     def _parse_question(
         self,
-        question_item: dict,
+        question_item: dict[str, Any],
         day: int,
         question_id: str,
         day_memories: list[GoldMemoryEvent],

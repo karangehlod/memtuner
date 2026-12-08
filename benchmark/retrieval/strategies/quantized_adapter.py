@@ -20,11 +20,11 @@ class QuantizedAdapter(RetrievalStrategy):
 
     name = "quantized"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
         self.embeddings: dict[str, list[int]] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0
@@ -63,7 +63,7 @@ class QuantizedAdapter(RetrievalStrategy):
                 # Quantize to int8
                 for doc_id, embedding in zip(doc_ids, float_embeddings):
                     # Normalize to [-128, 127]
-                    normalized = (embedding * 100).astype(np.int8)
+                    normalized = np.clip(embedding * 100, -128, 127).astype(np.int8)
                     self.embeddings[doc_id] = normalized.tolist()
 
             except ImportError:
@@ -89,7 +89,7 @@ class QuantizedAdapter(RetrievalStrategy):
                 try:
                     _st = getattr(self, "_st_model", None) or SentenceTransformer("all-MiniLM-L6-v2")
                     query_emb = _st.encode([query], show_progress_bar=False)[0]
-                    query_quantized = (query_emb * 100).astype(np.int8)
+                    query_quantized = np.clip(query_emb * 100, -128, 127).astype(np.int8)
                 except Exception:
                     # Network error or model not available, use fallback
                     raise ImportError("sentence_transformers not available")
@@ -98,8 +98,8 @@ class QuantizedAdapter(RetrievalStrategy):
                 scores = {}
                 for doc_id, doc_emb_quantized in self.embeddings.items():
                     doc_emb_q = np.array(doc_emb_quantized, dtype=np.int8)
-                    # L2 distance on quantized
-                    distance = np.sum((query_quantized - doc_emb_q) ** 2)
+                    delta = query_quantized.astype(np.int32) - doc_emb_q.astype(np.int32)
+                    distance = np.sum(delta ** 2, dtype=np.int64)
                     # Convert to similarity
                     similarity = 1.0 / (1.0 + distance / 1000.0)
                     scores[doc_id] = float(similarity)
@@ -192,11 +192,11 @@ class QuantizedAdapter(RetrievalStrategy):
     def _quantized_similarity(v1: list[int], v2: list[int]) -> float:
         """Similarity on quantized vectors."""
         import math
-        v1 = [float(x) for x in v1]
-        v2 = [float(x) for x in v2]
-        dot = sum(a * b for a, b in zip(v1, v2))
-        n1 = math.sqrt(sum(a * a for a in v1))
-        n2 = math.sqrt(sum(b * b for b in v2))
+        v1_float = [float(x) for x in v1]
+        v2_float = [float(x) for x in v2]
+        dot = sum(a * b for a, b in zip(v1_float, v2_float))
+        n1 = math.sqrt(sum(a * a for a in v1_float))
+        n2 = math.sqrt(sum(b * b for b in v2_float))
         return dot / (n1 * n2 + 1e-8) if n1 > 0 and n2 > 0 else 0.0
 
 

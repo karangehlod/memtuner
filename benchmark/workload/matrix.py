@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 from dataclasses import dataclass
+from typing import Any
 
 # ─── Axis definitions ──────────────────────────────────────────────────────────
 
@@ -120,7 +121,7 @@ class DecaySpec:
             base += f"[floor={floor_str}]"
         return base
 
-    def to_config_dict(self) -> dict:
+    def to_config_dict(self) -> dict[str, Any]:
         """Emit policy block for BenchmarkConfig construction."""
         _decay_extras = {
             "archival_floor": self.archival_floor,
@@ -186,7 +187,7 @@ class MatrixCell:
     def label(self) -> str:
         return f"{self.memory_type} × {self.retrieval_strategy} × {self.decay.label}"
 
-    def to_config_dict(self, evaluation_horizon: int) -> dict:
+    def to_config_dict(self, evaluation_horizon: int) -> dict[str, Any]:
         """Build a BenchmarkConfig-compatible dict for this cell."""
         policy_block = self.decay.to_config_dict()
         memory_module = f"{self.memory_type}_store"
@@ -217,7 +218,7 @@ class MatrixCell:
             "answering": {"enabled": False, "model": ""},
         }
 
-    def to_summary_dict(self) -> dict:
+    def to_summary_dict(self) -> dict[str, Any]:
         """Serializable summary for result reporting."""
         return {
             "cell_id": self.cell_id,
@@ -356,7 +357,7 @@ class MatrixExpander:
             lambda_steps=LAMBDA_STEPS,
         )
 
-    def describe(self, cells: list[MatrixCell]) -> dict:
+    def describe(self, cells: list[MatrixCell]) -> dict[str, Any]:
         """Return a summary of the expanded matrix."""
         return {
             "total_cells": len(cells),

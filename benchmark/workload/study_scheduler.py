@@ -14,20 +14,25 @@ import threading
 import time
 import traceback
 import uuid
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from benchmark.resources.hw_probe import cpu_worker_count as _hw_worker_count
 from benchmark.workload.scheduler import MatrixRunResult
 
+if TYPE_CHECKING:
+    from benchmark.workload.study_matrix import StudyCell
+
 
 def _run_study_cell_worker(
-    cell_dict: dict,
+    cell_dict: Mapping[str, Any],
     gold_dataset_path: str,
     output_dir: str,
     evaluation_horizon: int,
-    gold_dataset_cache: dict | None = None,
-) -> dict:
+    gold_dataset_cache: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Worker function for study cells — runs inside a subprocess.
 
     Identical flow to _run_cell_worker but reconstructs a StudyCell
@@ -97,7 +102,7 @@ def _run_study_cell_worker(
         platform=sys.platform,
     )
 
-    normalization_meta: dict = {"applied": False}
+    normalization_meta: dict[str, Any] = {"applied": False}
 
     try:
         config_dict = cell.to_config_dict(evaluation_horizon)
@@ -159,6 +164,7 @@ def _run_study_cell_worker(
             result.contamination_rate = sr.contamination_rate
             result.precision_at_k = sr.precision_at_k
             result.temporal_accuracy = sr.temporal_accuracy
+            result.temporal_query_count = sr.temporal_query_count
             result.module_accuracy = sr.module_accuracy
             result.mrr = sr.mrr
             result.ndcg = sr.ndcg
@@ -212,7 +218,10 @@ def _run_study_cell_worker(
         "reranker_model": cell.reranker_model,
         "study_phase": cell.study_phase,
         "top_k": cell_dict.get("top_k", 10),
+        "ranking_alpha": cell.decay.ranking_alpha,
         "archival_floor": cell.decay.archival_floor,
+        "archival_day_threshold": cell.decay.archival_day_threshold,
+        "tiered_working_days": cell.decay.tiered_working_days,
         "test_holdout_fraction": cell.test_holdout_fraction,
         "query_start_fraction": cell.query_start_fraction,
         "query_end_fraction": cell.query_end_fraction,
@@ -238,14 +247,17 @@ class StudyRunResult(MatrixRunResult):
     reranker_model: str = "none"
     study_phase: str = "general"
     top_k: int = 10
+    ranking_alpha: float = 0.0
     archival_floor: float | None = 0.65   # Phase 4b sweep dimension
+    archival_day_threshold: int = 90
+    tiered_working_days: int = 7
     test_holdout_fraction: float = 0.0
     query_start_fraction: float = 0.0
     query_end_fraction: float = 1.0
     backend: str = "native"       # "native" or an external arena backend (mem0, …)
     scoring_mode: str = "gold_ids"  # gold_ids | judge_primary (external backends)
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any):
         study_kwargs = {
             k: kwargs.pop(k, v)
             for k, v in [
@@ -256,7 +268,10 @@ class StudyRunResult(MatrixRunResult):
                 ("reranker_model", "none"),
                 ("study_phase", "general"),
                 ("top_k", 10),
+                ("ranking_alpha", 0.0),
                 ("archival_floor", 0.65),
+                ("archival_day_threshold", 90),
+                ("tiered_working_days", 7),
                 ("test_holdout_fraction", 0.0),
                 ("query_start_fraction", 0.0),
                 ("query_end_fraction", 1.0),
@@ -269,7 +284,7 @@ class StudyRunResult(MatrixRunResult):
             object.__setattr__(self, k, v)
 
     @staticmethod
-    def from_csv_row(row: dict, source_run_id: str = "") -> StudyRunResult:
+    def from_csv_row(row: Mapping[str, str], source_run_id: str = "") -> StudyRunResult:
         """Reconstruct a StudyRunResult from a grid CSV row dict.
         Uses empty string / 0.0 when fields are absent — never fabricates values.
         """
@@ -287,6 +302,24 @@ class StudyRunResult(MatrixRunResult):
             None if str(raw_floor).strip() in ("", "None", "none")
             else float(raw_floor)
         )
+        raw_ranking_alpha = row.get("ranking_alpha", "0.0")
+        ranking_alpha = (
+            float(raw_ranking_alpha)
+            if str(raw_ranking_alpha).strip() not in ("", "None", "none")
+            else 0.0
+        )
+        raw_archival_day_threshold = row.get("archival_day_threshold", "90")
+        archival_day_threshold = (
+            int(raw_archival_day_threshold)
+            if str(raw_archival_day_threshold).strip() not in ("", "None", "none")
+            else 90
+        )
+        raw_tiered_working_days = row.get("tiered_working_days", "7")
+        tiered_working_days = (
+            int(raw_tiered_working_days)
+            if str(raw_tiered_working_days).strip() not in ("", "None", "none")
+            else 7
+        )
         raw_holdout = row.get("test_holdout_fraction", "0.0")
         test_holdout_fraction = float(raw_holdout) if raw_holdout != "" else 0.0
         raw_query_start = row.get("query_start_fraction", "0.0")
@@ -302,7 +335,10 @@ class StudyRunResult(MatrixRunResult):
             reranker_model=row.get("reranker_model", "none"),
             study_phase=row.get("study_phase", "general"),
             top_k=top_k,
+            ranking_alpha=ranking_alpha,
             archival_floor=archival_floor,
+            archival_day_threshold=archival_day_threshold,
+            tiered_working_days=tiered_working_days,
             test_holdout_fraction=test_holdout_fraction,
             query_start_fraction=query_start_fraction,
             query_end_fraction=query_end_fraction,
@@ -310,7 +346,7 @@ class StudyRunResult(MatrixRunResult):
             scoring_mode=row.get("scoring_mode", "gold_ids"),
         )
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         d = super().to_dict()
         d["study"] = {
             "embedding_model": self.embedding_model,
@@ -320,10 +356,15 @@ class StudyRunResult(MatrixRunResult):
             "reranker_model": self.reranker_model,
             "study_phase": self.study_phase,
             "top_k": self.top_k,
+            "ranking_alpha": self.ranking_alpha,
             "archival_floor": self.archival_floor,
+            "archival_day_threshold": self.archival_day_threshold,
+            "tiered_working_days": self.tiered_working_days,
             "test_holdout_fraction": self.test_holdout_fraction,
             "query_start_fraction": self.query_start_fraction,
             "query_end_fraction": self.query_end_fraction,
+            "backend": self.backend,
+            "scoring_mode": self.scoring_mode,
         }
         return d
 
@@ -446,16 +487,16 @@ class StudyScheduler:
         self._max_workers = min(requested, _max_safe)
         self._output_dir = Path(output_dir)
         self._output_dir.mkdir(parents=True, exist_ok=True)
-        self.normalization_meta: dict = {"applied": False}
+        self.normalization_meta: dict[str, Any] = {"applied": False}
         _rid = run_id or uuid.uuid4().hex[:12]
         self.checkpointer = CellCheckpointer(self._output_dir, _rid)
 
     def run(
         self,
-        cells: list,
+        cells: list[StudyCell],
         gold_dataset_path: str,
         evaluation_horizon: int,
-        progress_callback=None,
+        progress_callback: Callable[[int, int, StudyRunResult], None] | None = None,
     ) -> list[StudyRunResult]:
         # Use the built-in checkpointer unless the caller supplies its own callback.
         if progress_callback is None:
@@ -468,7 +509,7 @@ class StudyScheduler:
         # Load and normalise the gold dataset ONCE for all cells in this phase.
         # Without this, every cell re-parses the 2.7 MB JSON + runs timestamp
         # normalisation + validation — wasted work on every one of 96 cells.
-        _gold_cache: dict = {}
+        _gold_cache: dict[str, Any] = {}
         try:
             from benchmark.gold.oracle import GoldOracle
             _oracle = GoldOracle()
@@ -526,7 +567,7 @@ class StudyScheduler:
             _cell_times.append(time.monotonic() - _t_cell)
             results.append(result)
             self._print_result(completed, total, result, _cell_times, direct_dicts)
-            if progress_callback:
+            if progress_callback is not None:
                 progress_callback(completed, total, result)
 
         if not parallel_dicts:
@@ -573,12 +614,12 @@ class StudyScheduler:
 
                 results.append(result)
                 self._print_result(completed, total, result)
-                if progress_callback:
+                if progress_callback is not None:
                     progress_callback(completed, total, result)
 
         return results
 
-    def _make_error_result(self, cell_dict: dict, error: str) -> StudyRunResult:
+    def _make_error_result(self, cell_dict: Mapping[str, Any], error: str) -> StudyRunResult:
         bm25w = cell_dict.get("bm25_weight", 0.0)
         return StudyRunResult(
             cell_id=cell_dict.get("cell_id", "unknown"),
@@ -598,6 +639,9 @@ class StudyScheduler:
             study_phase=cell_dict.get("study_phase", "general"),
             top_k=cell_dict.get("top_k", 10),
             archival_floor=cell_dict.get("archival_floor", 0.65),
+            ranking_alpha=cell_dict.get("ranking_alpha", 0.0),
+            archival_day_threshold=cell_dict.get("archival_day_threshold", 90),
+            tiered_working_days=cell_dict.get("tiered_working_days", 7),
             test_holdout_fraction=cell_dict.get("test_holdout_fraction", 0.0),
             query_start_fraction=cell_dict.get("query_start_fraction", 0.0),
             query_end_fraction=cell_dict.get("query_end_fraction", 1.0),
@@ -613,7 +657,7 @@ class StudyScheduler:
         total: int,
         result: StudyRunResult,
         cell_times: list[float] | None = None,
-        all_cells: list | None = None,
+        all_cells: list[dict[str, Any]] | None = None,
     ) -> None:
         status = "✓" if result.success else "✗"
         uses_embedding = result.retrieval_strategy not in ("bm25",)
@@ -647,7 +691,7 @@ class StudyScheduler:
             print(f"           ERROR: {first_line}")
 
     @staticmethod
-    def _dict_to_result(d: dict) -> StudyRunResult:
+    def _dict_to_result(d: Mapping[str, Any]) -> StudyRunResult:
         from benchmark.workload.scheduler import MatrixScheduler
 
         base = MatrixScheduler._dict_to_result(d)
@@ -667,6 +711,7 @@ class StudyScheduler:
             contamination_rate=base.contamination_rate,
             precision_at_k=base.precision_at_k,
             temporal_accuracy=base.temporal_accuracy,
+            temporal_query_count=base.temporal_query_count,
             module_accuracy=base.module_accuracy,
             mrr=base.mrr,
             ndcg=base.ndcg,
@@ -698,6 +743,9 @@ class StudyScheduler:
             study_phase=study.get("study_phase", "general"),
             top_k=study.get("top_k", 10),
             archival_floor=study.get("archival_floor", 0.65),
+            ranking_alpha=study.get("ranking_alpha", 0.0),
+            archival_day_threshold=study.get("archival_day_threshold", 90),
+            tiered_working_days=study.get("tiered_working_days", 7),
             test_holdout_fraction=study.get("test_holdout_fraction", 0.0),
             query_start_fraction=study.get("query_start_fraction", 0.0),
             query_end_fraction=study.get("query_end_fraction", 1.0),

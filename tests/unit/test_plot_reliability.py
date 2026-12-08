@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from scripts import generate_reports
 
 
@@ -45,3 +47,14 @@ def test_report_uses_final_test_row_for_deployable_recommendation() -> None:
 
     assert dataset["recommendationStatus"] == "final_tested"
     assert dataset["bestConfig"]["recall10"] == 0.5
+
+
+@pytest.mark.unit
+def test_formula_doc_renders_dataset_results_without_shadowing_helper(tmp_path) -> None:
+    dataset = generate_reports.cfg.datasets.display_order[0]
+    cell = _row(dataset_name=dataset)
+
+    formula_path = tmp_path / "COMPOSITE_SCORE_FORMULA.md"
+    generate_reports.write_formula_doc(formula_path, [cell])
+
+    assert "### Best configurations" in formula_path.read_text(encoding="utf-8")

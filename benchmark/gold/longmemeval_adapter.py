@@ -72,7 +72,7 @@ class LongMemEvalAdapter(LongMemEvalPack):
             }
         )
 
-    def get_difficulty_distribution(self, raw_data: list) -> dict[str, int]:
+    def get_difficulty_distribution(self, raw_data: list[dict[str, Any]]) -> dict[str, int]:
         """Get distribution of difficulty levels from raw data.
 
         Args:

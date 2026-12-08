@@ -11,6 +11,11 @@ hypothesis>=6.75
 
 # Type checking
 mypy>=1.5
+types-psutil>=7.2.2.20261206
+types-psycopg2>=2.9.21.20261206
+types-PyYAML>=6.0.12.20261206
+scipy-stubs>=1.17.1.5
+types-hnswlib>=0.8.0.20261021
 pydantic-extra-types>=2.11.1
 
 # Linting / formatting (ruff does both — black not needed)

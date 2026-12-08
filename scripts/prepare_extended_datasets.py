@@ -34,11 +34,20 @@ import sys
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
+from typing import Any, Protocol, cast
 
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 DATA_DIR = project_root / "data" / "input"
+
+
+class _ParquetTable(Protocol):
+    def to_pylist(self) -> list[dict[str, Any]]: ...
+
+
+class _ParquetReader(Protocol):
+    def read_table(self, source: Path) -> _ParquetTable: ...
 
 
 def _fetch(url: str, dest: Path) -> Path:
@@ -58,9 +67,9 @@ def _fetch(url: str, dest: Path) -> Path:
     return dest
 
 
-def _parquet_rows(path: Path) -> list[dict]:
+def _parquet_rows(path: Path) -> list[dict[str, Any]]:
     try:
-        import pyarrow.parquet as pq
+        pq = cast("_ParquetReader", importlib.import_module("pyarrow.parquet"))
     except ImportError:
         raise SystemExit("pyarrow required for parquet sources: pip install pyarrow")
     return pq.read_table(path).to_pylist()

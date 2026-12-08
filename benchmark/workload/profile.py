@@ -24,7 +24,7 @@ class WorkloadProfile:
     # Descriptive label shown in reports
     label: str = ""
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not self.label:
             object.__setattr__(self, "label", self.name)
 

@@ -9,15 +9,41 @@ Like MATLAB linspace + meshgrid for memory system parameters.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
 
 import click
 
 from benchmark.observability.logger import get_logger
 
+if TYPE_CHECKING:
+    from benchmark.packs.base import BenchmarkPack
+
+
+SweepResultRow = TypedDict(
+    "SweepResultRow",
+    {
+        "strategy": str,
+        "k": int,
+        "lambda": float,
+        "alpha": float,
+        "recall": float,
+        "precision": float,
+        "contamination": float,
+        "temporal": float,
+        "queries": int,
+        "correct": int,
+        "time_seconds": float,
+    },
+)
+
 logger = get_logger(__name__)
 
 
-def _resolve_pack_data_dir(pack_name: str, pack_instance, explicit_data_dir: str | None) -> Path:
+def _resolve_pack_data_dir(
+    pack_name: str,
+    pack_instance: BenchmarkPack,
+    explicit_data_dir: str | None,
+) -> Path:
     if explicit_data_dir:
         return Path(explicit_data_dir)
 
@@ -43,16 +69,18 @@ def _resolve_pack_data_dir(pack_name: str, pack_instance, explicit_data_dir: str
 @click.option("--output", "-o", type=click.Path(), default="data/output", help="Output directory")
 @click.option("--strategies", "-s", multiple=True, default=["bm25"], help="Strategies to test")
 @click.option(
-    "--k-values", "-k", multiple=True, type=int, default=[5, 10], help="K values to sweep"
+    "--k-values", "-k", multiple=True, type=click.IntRange(min=1, max=100), default=[5, 10],
+    help="Recall@K values to sweep (1–100)",
 )
 @click.option(
-    "--lambdas", "-l", multiple=True, type=float, default=[0.0, 0.01, 0.05], help="Decay λ values"
+    "--lambdas", "-l", multiple=True, type=click.FloatRange(min=0.0, max=1.0),
+    default=[0.0, 0.01, 0.05], help="Decay λ values (0–1)",
 )
 @click.option(
     "--alphas",
     "-a",
     multiple=True,
-    type=float,
+    type=click.FloatRange(min=0.0, max=1.0),
     default=[0.0, 0.5, 1.0],
     help="Decay ranking alpha values",
 )
@@ -65,7 +93,7 @@ def _resolve_pack_data_dir(pack_name: str, pack_instance, explicit_data_dir: str
 @click.option("--data-dir", type=click.Path(exists=True), default=None, help="Pack data directory")
 @click.option("--max-queries", type=int, default=None, help="Limit queries (for speed)")
 def sweep_benchmark(
-    dataset: str,
+    dataset: str | None,
     output: str,
     strategies: tuple[str, ...],
     k_values: tuple[int, ...],
@@ -92,6 +120,7 @@ def sweep_benchmark(
 
     # Load dataset via pack if specified
     dataset_override = None
+    dataset_path: Path | None = None
     if pack:
         from benchmark.packs.registry import PackRegistry
 
@@ -104,6 +133,8 @@ def sweep_benchmark(
         click.echo(f"📦 Pack '{pack}': {len(dataset_override.queries)} queries")
     elif not dataset:
         raise click.UsageError("--dataset is required unless --pack is used")
+    else:
+        dataset_path = Path(dataset)
 
     # Generate all combinations
     combinations = list(itertools.product(strategies, k_values, lambdas, alphas))
@@ -121,14 +152,18 @@ def sweep_benchmark(
     )
     click.echo("─" * 60)
 
-    results = []
+    results: list[SweepResultRow] = []
     for idx, (strategy, k, lam, alpha) in enumerate(combinations, 1):
         config_dict = {
             "memory": {"enabled": {"short_term": [], "long_term": ["episodic_store"]}},
             "policies": {
                 "module_policies": {
                     "episodic_store": {
-                        "decay": {"type": "exponential", "lambda": lam},
+                        "decay": {
+                            "type": "exponential",
+                            "lambda": lam,
+                            "ranking_alpha": alpha,
+                        },
                         "pruning": {"strategy": "score_threshold", "threshold": 0.1},
                     }
                 }
@@ -138,7 +173,6 @@ def sweep_benchmark(
                 "seed": 42,
                 "scenarios": ["delayed_recall"],
                 "retrieval_strategy": strategy,
-                "recall_k": k,  # K sweep: write k into config so evaluator uses it
             },
             "observability": {
                 "exporter": "none",
@@ -154,14 +188,24 @@ def sweep_benchmark(
 
             start = time.monotonic()
             if dataset_override:
-                composed = composer.compose(config=config, dataset_override=dataset_override)
+                composed = composer.compose(
+                    config=config,
+                    dataset_override=dataset_override,
+                    recall_k=k,
+                )
             else:
-                composed = composer.compose(config=config, dataset_path=Path(dataset))
+                if dataset_path is None:
+                    raise click.UsageError("--dataset is required unless --pack is used")
+                composed = composer.compose(
+                    config=config,
+                    dataset_path=dataset_path,
+                    recall_k=k,
+                )
             result = composed.runner.run(composed.scenarios)
             elapsed = time.monotonic() - start
 
             sr = result.scenario_results[0]
-            entry = {
+            entry: SweepResultRow = {
                 "strategy": strategy,
                 "k": k,
                 "lambda": lam,

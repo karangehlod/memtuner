@@ -6,6 +6,7 @@ Depends on the optional `explorer` extra (fastapi + uvicorn).
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,7 @@ def create_explorer_app(results_directory: Path) -> Any:
     data_loader = ExplorerDataLoader(results_directory)
 
     @asynccontextmanager
-    async def lifespan(application: FastAPI):
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         """Load data on startup, yield control, no teardown needed."""
         data_loader.load_all_runs()
         yield

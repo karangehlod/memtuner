@@ -18,12 +18,18 @@ Usage:
 
 from __future__ import annotations
 
+import importlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TextIO, cast
 
-import yaml
+
+class _YamlModule(Protocol):
+    def safe_load(self, stream: TextIO) -> Any: ...
+
+
+yaml = cast("_YamlModule", importlib.import_module("yaml"))
 
 # Load .env before anything else (python-dotenv is a core dependency)
 try:
@@ -54,9 +60,9 @@ def _find_config() -> Path:
     )
 
 
-def _load_yaml(path: Path) -> dict:
+def _load_yaml(path: Path) -> dict[str, Any]:
     with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        return cast("dict[str, Any]", yaml.safe_load(f) or {})
 
 
 # ── Sub-config classes ─────────────────────────────────────────────────────────
@@ -91,15 +97,25 @@ class CompositeConfig:
             f" / Σw_active"
         )
 
-    def score(self, recall: float, precision: float, mrr: float, temporal: float) -> float:
+    def score(
+        self,
+        recall: float,
+        precision: float,
+        mrr: float,
+        temporal: float,
+        temporal_query_count: int | None = None,
+    ) -> float:
         """Composite score. Must match MatrixRunResult.composite_score(): the
-        temporal weight is dropped from the denominator when temporal == 0 so
-        non-temporal datasets aren't capped below 1.0."""
+        temporal weight is dropped only when no temporal query was applicable.
+        Missing applicability metadata uses the legacy temporal-score inference."""
         if recall < self.recall_gate:
             return 0.0
         w = self.weights
         raw = w["recall"] * recall + w["precision"] * precision + w["mrr"] * mrr + w["temporal"] * temporal
-        active = w["recall"] + w["precision"] + w["mrr"] + (w["temporal"] if temporal > 0 else 0.0)
+        temporal_applies = (
+            temporal_query_count > 0 if temporal_query_count is not None else temporal > 0
+        )
+        active = w["recall"] + w["precision"] + w["mrr"] + (w["temporal"] if temporal_applies else 0.0)
         return raw / active if active > 0 else 0.0
 
 
@@ -191,7 +207,7 @@ def _env_str(key: str, default: str) -> str:
     return os.environ.get(key, default)
 
 
-def _build(raw: dict, project_root: Path) -> BenchmarkConfig:
+def _build(raw: dict[str, Any], project_root: Path) -> BenchmarkConfig:
     ds_raw = raw.get("datasets", {})
     # query_count_to_name: YAML keys are ints; after yaml.safe_load they may be ints already
     qctn: dict[int, str] = {int(k): str(v) for k, v in ds_raw.get("query_count_to_name", {}).items()}

@@ -47,16 +47,16 @@ class DenseVectorAdapter(RetrievalStrategy):
     name = "dense_vector"
     _MAX_STORED_RESULTS = 10000
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
         self.embeddings: dict[str, list[float]] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.config: dict[str, Any] = {}
         self.num_queries = 0
         self.errors = 0
         self.start_time: float = 0.0
-        self.model = None
+        self.model: SentenceTransformer | None = None
         self.use_transformers = _TRANSFORMERS_AVAILABLE
 
     def initialize(self, documents: list[dict[str, Any]]) -> None:

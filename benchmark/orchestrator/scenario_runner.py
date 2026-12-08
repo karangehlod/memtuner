@@ -374,7 +374,7 @@ class ScenarioRunner:
             # Reuse the event loop across days — creating a new loop per day adds
             # ~1-2ms overhead × N_days × N_cells for no benefit (strategies are sync).
             if not hasattr(self, "_event_loop") or self._event_loop.is_closed():
-                self._event_loop = asyncio.new_event_loop()
+                self._event_loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
                 asyncio.set_event_loop(self._event_loop)
             return self._event_loop.run_until_complete(
                 self._execute_queries_async(scenario, day, run_id)
@@ -603,6 +603,7 @@ class ScenarioRunner:
             # the synchronous path which also measures _read_from_all_modules directly.
             query_latencies_ms.append(latency_ms)
             expected_ids = gold_query.expected.memory_ids
+            _retrieved_set = {memory.memory_id for memory in retrieved_memories}
 
             if self._answer_evaluator is not None and gold_query.gold_answer:
                 retrieved_contents = [
@@ -611,7 +612,6 @@ class ScenarioRunner:
                     if memory.memory_id in self._memory_content_by_id
                 ]
                 # Recall for LLM judge: fraction of gold evidence retrieved.
-                _retrieved_set = {m.memory_id for m in retrieved_memories}
                 retrieval_recall = (
                     len(set(expected_ids) & _retrieved_set) / len(expected_ids)
                     if expected_ids else 0.0
@@ -921,13 +921,24 @@ class ScenarioRunner:
         contamination = avg(metrics_by_name.get("benchmark.contamination_rate", []))
         recall = avg(metrics_by_name.get("benchmark.recall_at_k", []))
         precision_at_k = avg(metrics_by_name.get("benchmark.precision_at_k", []))
+        temporal_results = [
+            result for result in evaluations
+            if result.metric_name == "benchmark.temporal_accuracy" and result.query_count > 0
+        ]
+        temporal_query_count = sum(result.query_count for result in temporal_results)
+        temporal_accuracy = (
+            sum(result.value * result.query_count for result in temporal_results) / temporal_query_count
+            if temporal_query_count
+            else 0.0
+        )
 
         return ScenarioMetrics(
             scenario_name=scenario_name,
             recall_at_k=recall,
             contamination_rate=contamination,
             precision_at_k=precision_at_k,
-            temporal_accuracy=avg(metrics_by_name.get("benchmark.temporal_accuracy", [])),
+            temporal_accuracy=temporal_accuracy,
+            temporal_query_count=temporal_query_count,
             module_accuracy=avg(metrics_by_name.get("benchmark.module_accuracy", [])),
             mrr=avg(metrics_by_name.get("benchmark.mrr", [])),
             ndcg=avg(metrics_by_name.get("benchmark.ndcg", [])),

@@ -33,11 +33,13 @@ import os
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 project_root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project_root))
 
-from benchmark.workload.study_matrix import DecaySpec, StudyCell
+from benchmark.workload.matrix import DecaySpec
+from benchmark.workload.study_matrix import StudyCell
 
 KNOWN_EXTERNAL_BACKENDS = {"mem0", "graphiti", "zep"}  # letta: ARENA_PLAN task 1.5
 # zep = Zep CLOUD (paid, dormant per ground rule 9); graphiti is the free slot.
@@ -47,7 +49,7 @@ def build_arena_cells(
     systems: list[str],
     seeds: list[int],
     test_holdout_fraction: float,
-    baseline: dict | None = None,
+    baseline: dict[str, Any] | None = None,
 ) -> list[StudyCell]:
     """One flat cell per system × seed. Pure — unit-tested directly.
 
@@ -95,7 +97,7 @@ def build_arena_cells(
     return cells
 
 
-def _load_baseline() -> tuple[dict | None, str]:
+def _load_baseline() -> tuple[dict[str, Any] | None, str]:
     """Load the frozen native baseline config, if Phase 0 has produced one."""
     path = project_root / "configs" / "arena" / "baseline_rag.yaml"
     if not path.exists():
@@ -110,7 +112,7 @@ def _load_baseline() -> tuple[dict | None, str]:
     return data.get("baseline", data), f"  Native baseline: {path.name}"
 
 
-def _resolve_judge(args) -> tuple[str, str]:
+def _resolve_judge(args: argparse.Namespace) -> tuple[str, str]:
     """Resolve (model, endpoint) from CLI > study_defaults.yaml > .env."""
     model = args.judge_model or ""
     if not model:

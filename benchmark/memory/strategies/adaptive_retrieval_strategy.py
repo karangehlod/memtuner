@@ -1,9 +1,8 @@
-"""Adaptive retrieval strategy — per-query dispatch to BM25 or embeddings.
+"""Heuristic adaptive retrieval — per-query dispatch to retrieval strategies.
 
-Wraps AdaptiveStrategySelector: classifies each query into one of
-{factual, semantic, exact, complex} and routes to the most appropriate
-underlying strategy. This measures the upper-bound benefit of knowing
-the query type at retrieval time — a natural ablation for paper §5.
+Wraps AdaptiveStrategySelector: deterministic keyword rules classify each
+query into {factual, semantic, exact, complex} and route it to a strategy.
+This is a heuristic routing baseline, not gold-labeled oracle routing.
 
 Routing logic:
     factual  → BM25   (who/what/when/where — keyword-heavy)
@@ -11,9 +10,9 @@ Routing logic:
     semantic → embeddings (paraphrase, concept, theme)
     complex  → hybrid (multi-hop — both keyword and semantic signals)
 
-The strategy learns from recall feedback via learn_from_feedback(), which
-lets it shift routing over the course of a benchmark run. Feedback is
-off by default so Phase 1 baseline results are reproducible.
+The selector exposes an optional feedback API, but this retrieval wrapper and
+the benchmark execution path do not connect feedback to routing. Results from
+this strategy therefore measure static heuristic routing, not online learning.
 """
 
 from __future__ import annotations
@@ -24,6 +23,9 @@ from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 from benchmark.memory.strategies.adaptive_strategy_selector import AdaptiveStrategySelector
 
 if TYPE_CHECKING:
+    from benchmark.memory.strategies.bm25_strategy import BM25Strategy
+    from benchmark.memory.strategies.embeddings_strategy import EmbeddingsStrategy
+    from benchmark.memory.strategies.hybrid_strategy import HybridStrategy
     from benchmark.models.memory_event import MemoryEvent
 
 # Lazy imports — only loaded if the adaptive strategy is used
@@ -32,7 +34,7 @@ _embed_cls = None
 _hybrid_cls = None
 
 
-def _get_bm25():
+def _get_bm25() -> BM25Strategy:
     global _bm25_cls
     if _bm25_cls is None:
         from benchmark.memory.strategies.bm25_strategy import BM25Strategy
@@ -40,7 +42,7 @@ def _get_bm25():
     return _bm25_cls()
 
 
-def _get_embed():
+def _get_embed() -> EmbeddingsStrategy:
     global _embed_cls
     if _embed_cls is None:
         from benchmark.memory.strategies.embeddings_strategy import EmbeddingsStrategy
@@ -48,7 +50,10 @@ def _get_embed():
     return _embed_cls()
 
 
-def _get_hybrid(bm25_inst=None, embed_inst=None):
+def _get_hybrid(
+    bm25_inst: RetrievalStrategy | None = None,
+    embed_inst: RetrievalStrategy | None = None,
+) -> HybridStrategy:
     global _hybrid_cls
     if _hybrid_cls is None:
         from benchmark.memory.strategies.hybrid_strategy import HybridStrategy
@@ -68,9 +73,8 @@ _ROUTE: dict[str, str] = {
 class AdaptiveRetrievalStrategy(RetrievalStrategy):
     """Per-query strategy routing based on query-type classification.
 
-    Benchmarking this strategy answers: "How much recall do we gain if we
-    always use the right strategy for each query?" — an oracle upper bound
-    for adaptive memory system design.
+    The query type is estimated by deterministic keyword rules; it is not a
+    gold label, and routing does not adapt from benchmark feedback.
 
     All three underlying strategies (BM25, Embeddings, Hybrid) are indexed
     at startup so routing is zero-cost at query time.

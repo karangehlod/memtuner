@@ -10,9 +10,12 @@ import json
 import platform
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
+
+if TYPE_CHECKING:
+    from benchmark.config.schema import BenchmarkConfig
 
 
 @click.command("validate")
@@ -160,7 +163,7 @@ def _module_check(module_name: str) -> dict[str, str]:
     }
 
 
-def _validate_api_connectivity(benchmark_config) -> None:
+def _validate_api_connectivity(benchmark_config: BenchmarkConfig) -> None:
     import os
 
     api_config = benchmark_config.benchmark.retrieval.api_embeddings

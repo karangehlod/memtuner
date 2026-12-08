@@ -29,8 +29,12 @@ import csv
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import matplotlib
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 matplotlib.use("Agg")  # headless rendering — no display needed
 # Load config — YAML + .env overrides
@@ -51,7 +55,32 @@ MEMORY_COLORS   = {m: cfg.colors.for_memory(m) for m in ("episodic", "semantic",
 
 DATASET_ORDER   = cfg.datasets.display_order
 DATASET_MAP     = cfg.datasets.query_count_to_name
-COMPOSITE_W     = cfg.composite.weights
+COMPOSITE_W: dict[str, float] = cfg.composite.weights
+
+
+class _StrategyComparisonRow(TypedDict):
+    name: str
+    avg: float
+    std: float
+    p1: float
+    mrr: float
+    n: int
+
+
+class _DecaySweepRow(TypedDict):
+    name: str
+    r10: float
+    mrr: float
+    p1: float
+    n: int
+
+
+class _MemoryTypeRow(TypedDict):
+    name: str
+    r10: float
+    comp: float
+    p1: float
+    n: int
 
 # ── Style ─────────────────────────────────────────────────────────────────────
 
@@ -82,7 +111,7 @@ def _setup_style(dpi: int | None = None) -> None:
         "savefig.facecolor":    "white",
     })
 
-def _formula_footer(fig, extra: str = "") -> None:
+def _formula_footer(fig: Figure, extra: str = "") -> None:
     """Composite formula as a figure footer — never collides with legends/bars."""
     text = cfg.composite.formula_str + (f"     {extra}" if extra else "")
     fig.text(0.5, -0.015, text, ha="center", va="top", fontsize=6.5, color=C["gray"])
@@ -96,7 +125,7 @@ def _remove_stale(out_dir: Path, filename: str) -> None:
         print(f"  −  removed stale {filename} (not applicable to current data)")
 
 
-def _save(fig: plt.Figure, path: Path) -> None:
+def _save(fig: Figure, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path)
     plt.close(fig)
@@ -105,7 +134,9 @@ def _save(fig: plt.Figure, path: Path) -> None:
 
 # ── Data loading ──────────────────────────────────────────────────────────────
 
-def load_all(output_dir: Path, master_csv: Path | None = None) -> dict[str, list[dict]]:
+def load_all(
+    output_dir: Path, master_csv: Path | None = None
+) -> dict[str, list[dict[str, Any]]]:
     """Return {dataset_name: [row_dicts]} for all successful cells.
 
     Delegates to generate_reports' loaders so dataset attribution (query-count
@@ -114,27 +145,40 @@ def load_all(output_dir: Path, master_csv: Path | None = None) -> dict[str, list
     """
     from generate_reports import load_all_cells, load_cells_from_master
     cells = load_cells_from_master(master_csv) if master_csv else load_all_cells(output_dir)
-    by_ds: dict[str, list[dict]] = defaultdict(list)
+    by_ds: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in cells:
         if not row["dataset_name"].startswith("unknown"):
             by_ds[row["dataset_name"]].append(row)
     return by_ds
 
 
-def _f(row: dict, key: str, default: float = 0.0) -> float:
+def _f(row: dict[str, Any], key: str, default: float = 0.0) -> float:
     try:
         return float(row.get(key, default))
     except (ValueError, TypeError):
         return default
 
 
-def _active_weight(ta: float) -> float:
-    """Renormalization divisor: the temporal weight only counts when TA > 0."""
+def _temporal_count(row: dict[str, Any]) -> int | None:
+    raw = row.get("temporal_query_count")
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return int(float(raw))
+    except (ValueError, TypeError):
+        return None
+
+
+def _active_weight(ta: float, temporal_query_count: int | None = None) -> float:
+    """Renormalization divisor, retaining legacy inference for older rows."""
+    temporal_applies = (
+        temporal_query_count > 0 if temporal_query_count is not None else ta > 0
+    )
     return (COMPOSITE_W["recall"] + COMPOSITE_W["precision"] + COMPOSITE_W["mrr"]
-            + (COMPOSITE_W["temporal"] if ta > 0 else 0.0))
+            + (COMPOSITE_W["temporal"] if temporal_applies else 0.0))
 
 
-def _composite(r: dict) -> float:
+def _composite(r: dict[str, Any]) -> float:
     """Composite score — must match MatrixRunResult.composite_score() and
     generate_reports.composite() (renormalized by the active weight sum), so
     every artefact reports the same number for the same cell."""
@@ -146,17 +190,17 @@ def _composite(r: dict) -> float:
          + COMPOSITE_W["precision"] * _f(r, "precision_at_k")
          + COMPOSITE_W["mrr"]       * _f(r, "mrr")
          + COMPOSITE_W["temporal"]  * ta)
-    return raw / _active_weight(ta)
+    return raw / _active_weight(ta, _temporal_count(r))
 
 
-def _agg(rows: list[dict], key: str) -> dict[str, list[float]]:
+def _agg(rows: list[dict[str, Any]], key: str) -> dict[str, list[float]]:
     out: dict[str, list[float]] = defaultdict(list)
     for r in rows:
         out[r[key]].append(_f(r, "recall_at_k"))
     return out
 
 
-def _ranking_comparable(rows: list[dict]) -> list[dict]:
+def _ranking_comparable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Cells usable in head-to-head strategy/embedding rankings (per-store,
     not tuning-sweep variants) — same rule as generate_reports. Falls back to
     all rows when nothing qualifies so a plot is never silently empty."""
@@ -164,28 +208,30 @@ def _ranking_comparable(rows: list[dict]) -> list[dict]:
     return [r for r in rows if _is_ranking_comparable(r)]
 
 
-def _store_only(rows: list[dict]) -> list[dict]:
+def _store_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rows measured per-store; full-pool fast-sweep cells are excluded so a
     'best config' is always reproducible under the standard condition."""
     from generate_reports import _is_fullpool
     return [r for r in rows if not _is_fullpool(r)] or rows
 
 
-def _decay_comparable(rows: list[dict]) -> list[dict]:
+def _decay_comparable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rows usable in a decay comparison. Fast-sweep cells never vary decay
     (always 'none') and were measured under a different condition, so they
     would inflate the 'none' bucket against per-store decay-sweep cells."""
     return [r for r in rows if r.get("study_phase") != "phase3_hybrid_weight"]
 
 
-def _final_test_rows(rows: list[dict]) -> list[dict]:
+def _final_test_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return final, untouched evaluations; tuning cells never qualify."""
     return [r for r in rows if r.get("study_phase") == "final_test"]
 
 
-def _equal_replication_decay(rows: list[dict]) -> dict[str, list[dict]]:
+def _equal_replication_decay(
+    rows: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
     """Return decay groups only when every policy has equal repeated evidence."""
-    groups: dict[str, list[dict]] = defaultdict(list)
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in _decay_comparable(rows):
         groups[row["decay_policy"]].append(row)
     if len(groups) < 2:
@@ -194,14 +240,14 @@ def _equal_replication_decay(rows: list[dict]) -> dict[str, list[dict]]:
     return dict(groups) if len(counts) == 1 and next(iter(counts)) >= 2 else {}
 
 
-def _saturated(rows: list[dict]) -> bool:
+def _saturated(rows: list[dict[str, Any]]) -> bool:
     """Same rule as generate_reports: when most configs hit near-perfect recall,
     the dataset cannot discriminate between configurations."""
     from generate_reports import _is_saturated
     return _is_saturated(rows)
 
 
-def _ds_label(ds_name: str, rows: list[dict]) -> str:
+def _ds_label(ds_name: str, rows: list[dict[str, Any]]) -> str:
     """Dataset display name, marked when the benchmark is saturated."""
     return f"{ds_name} (saturated)" if _saturated(rows) else ds_name
 
@@ -212,7 +258,7 @@ _PER_DATASET_SLOTS = (
 )
 
 
-def _skip_if_saturated(ds_name: str, rows: list[dict], out_dir: Path) -> bool:
+def _skip_if_saturated(ds_name: str, rows: list[dict[str, Any]], out_dir: Path) -> bool:
     """Saturated datasets get NO per-dataset charts: their numbers do not
     measure retrieval quality, so publishing charts of them (even watermarked)
     invites misquotation. A missing chart is the established convention for
@@ -230,8 +276,10 @@ def _skip_if_saturated(ds_name: str, rows: list[dict], out_dir: Path) -> bool:
 
 # ── 1. Strategy comparison (avg vs best) ─────────────────────────────────────
 
-def plot_strategy_comparison(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> None:
-    by_strat: dict[str, list] = defaultdict(list)
+def plot_strategy_comparison(
+    ds_name: str, rows: list[dict[str, Any]], out_dir: Path, dpi: int
+) -> None:
+    by_strat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in _ranking_comparable(rows):
         by_strat[r["retrieval_strategy"]].append(r)
 
@@ -239,13 +287,19 @@ def plot_strategy_comparison(ds_name: str, rows: list[dict], out_dir: Path, dpi:
         _remove_stale(out_dir, f"{ds_name}_01_strategy_comparison.png")
         return
 
-    records = []
+    records: list[_StrategyComparisonRow] = []
     for s, rs in by_strat.items():
         r10s = [_f(r, "recall_at_k") for r in rs]
         p1s  = [_f(r, "precision_at_1") for r in rs]
         mrrs = [_f(r, "mrr") for r in rs]
-        records.append(dict(name=s, avg=np.mean(r10s), std=np.std(r10s, ddof=1) if len(r10s) > 1 else 0.0,
-                    p1=np.mean(p1s), mrr=np.mean(mrrs), n=len(rs)))
+        records.append({
+            "name": s,
+            "avg": float(np.mean(r10s)),
+            "std": float(np.std(r10s, ddof=1)) if len(r10s) > 1 else 0.0,
+            "p1": float(np.mean(p1s)),
+            "mrr": float(np.mean(mrrs)),
+            "n": len(rs),
+        })
     records.sort(key=lambda x: -x["avg"])
 
     names = [r["name"] for r in records]
@@ -290,9 +344,11 @@ def plot_strategy_comparison(ds_name: str, rows: list[dict], out_dir: Path, dpi:
 
 # ── 2. Decay policy sweep ─────────────────────────────────────────────────────
 
-def plot_decay_sweep(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> None:
+def plot_decay_sweep(
+    ds_name: str, rows: list[dict[str, Any]], out_dir: Path, dpi: int
+) -> None:
     # Use the best strategy (by avg recall)
-    by_strat: dict[str, list] = defaultdict(list)
+    by_strat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
         by_strat[r["retrieval_strategy"]].append(r)
     top_strat = max(by_strat, key=lambda s: np.mean([_f(r, "recall_at_k") for r in by_strat[s]]))
@@ -302,12 +358,18 @@ def plot_decay_sweep(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) ->
         print(f"  [skip] {ds_name}: decay policies lack equal repeated measurements")
         return
 
-    records = []
+    records: list[_DecaySweepRow] = []
     for d, rs in by_decay.items():
         r10s = [_f(r, "recall_at_k")    for r in rs]
         mrrs = [_f(r, "mrr")            for r in rs]
         p1s  = [_f(r, "precision_at_1") for r in rs]
-        records.append(dict(name=d, r10=np.mean(r10s), mrr=np.mean(mrrs), p1=np.mean(p1s), n=len(rs)))
+        records.append({
+            "name": d,
+            "r10": float(np.mean(r10s)),
+            "mrr": float(np.mean(mrrs)),
+            "p1": float(np.mean(p1s)),
+            "n": len(rs),
+        })
     records.sort(key=lambda x: -x["r10"])
 
     names = [r["name"] for r in records]
@@ -351,8 +413,10 @@ def plot_decay_sweep(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) ->
 
 # ── 3. Recall@k curve ─────────────────────────────────────────────────────────
 
-def plot_recall_curve(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> None:
-    by_strat: dict[str, list] = defaultdict(list)
+def plot_recall_curve(
+    ds_name: str, rows: list[dict[str, Any]], out_dir: Path, dpi: int
+) -> None:
+    by_strat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in _ranking_comparable(rows):
         by_strat[r["retrieval_strategy"]].append(r)
     top4 = sorted(by_strat, key=lambda s: -np.mean([_f(r, "recall_at_k") for r in by_strat[s]]))[:4]
@@ -397,7 +461,9 @@ def plot_recall_curve(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -
 
 # ── 4. BM25 weight sweep ──────────────────────────────────────────────────────
 
-def plot_bm25_sweep(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> None:
+def plot_bm25_sweep(
+    ds_name: str, rows: list[dict[str, Any]], out_dir: Path, dpi: int
+) -> None:
     hybrid = [r for r in rows if r["retrieval_strategy"] == "hybrid"]
     if not hybrid:
         _remove_stale(out_dir, f"{ds_name}_04_bm25_sweep.png")
@@ -411,7 +477,7 @@ def plot_bm25_sweep(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> 
     if sweep:
         hybrid = sweep
 
-    by_w: dict[float, list] = defaultdict(list)
+    by_w: dict[float, list[float]] = defaultdict(list)
     for r in hybrid:
         w = round(_f(r, "bm25_weight"), 2)
         by_w[w].append(_f(r, "recall_at_k"))
@@ -463,8 +529,10 @@ def plot_bm25_sweep(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> 
 
 # ── 5. Memory type breakdown ──────────────────────────────────────────────────
 
-def plot_memory_type(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> None:
-    by_mem: dict[str, list] = defaultdict(list)
+def plot_memory_type(
+    ds_name: str, rows: list[dict[str, Any]], out_dir: Path, dpi: int
+) -> None:
+    by_mem: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
         by_mem[r["memory_type"]].append(r)
 
@@ -472,13 +540,18 @@ def plot_memory_type(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) ->
         _remove_stale(out_dir, f"{ds_name}_05_memory_type.png")
         return
 
-    records = []
+    records: list[_MemoryTypeRow] = []
     for m, rs in by_mem.items():
         r10s  = [_f(r, "recall_at_k") for r in rs]
         comps = [_composite(r) for r in rs]
         p1s   = [_f(r, "precision_at_1") for r in rs]
-        records.append(dict(name=m, r10=np.mean(r10s), comp=np.mean(comps),
-                            p1=np.mean(p1s), n=len(rs)))
+        records.append({
+            "name": m,
+            "r10": float(np.mean(r10s)),
+            "comp": float(np.mean(comps)),
+            "p1": float(np.mean(p1s)),
+            "n": len(rs),
+        })
     records.sort(key=lambda x: -x["comp"])
 
     names = [r["name"] for r in records]
@@ -519,7 +592,9 @@ def plot_memory_type(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) ->
 
 # ── 6. Best-config recommendation card ───────────────────────────────────────
 
-def plot_best_config_card(ds_name: str, rows: list[dict], out_dir: Path, dpi: int) -> None:
+def plot_best_config_card(
+    ds_name: str, rows: list[dict[str, Any]], out_dir: Path, dpi: int
+) -> None:
     final_rows = _final_test_rows(rows)
     best = max(final_rows, key=_composite) if final_rows else max(_store_only(rows), key=_composite)
     comp = _composite(best)
@@ -532,7 +607,7 @@ def plot_best_config_card(ds_name: str, rows: list[dict], out_dir: Path, dpi: in
 
     # Components share the composite's renormalization so the stacked
     # segments sum exactly to the total shown
-    aw  = _active_weight(ta)
+    aw  = _active_weight(ta, _temporal_count(best))
     w_r = COMPOSITE_W["recall"]    * r10 * gate / aw
     w_p = COMPOSITE_W["precision"] * p10 * gate / aw
     w_m = COMPOSITE_W["mrr"]       * mrr  * gate / aw
@@ -623,7 +698,9 @@ def plot_best_config_card(ds_name: str, rows: list[dict], out_dir: Path, dpi: in
 
 # ── Cross-dataset: strategy grouped bar chart ─────────────────────────────────
 
-def plot_cross_strategy_heatmap(by_ds: dict[str, list], out_dir: Path, dpi: int) -> None:
+def plot_cross_strategy_heatmap(
+    by_ds: dict[str, list[dict[str, Any]]], out_dir: Path, dpi: int
+) -> None:
     """Grouped horizontal bar chart: strategy × dataset avg Recall@10."""
     ds_present = [d for d in DATASET_ORDER if d in by_ds]
     strategies = ["hybrid", "semantic", "colbert", "adaptive", "bm25", "bm25l", "recency"]
@@ -631,7 +708,7 @@ def plot_cross_strategy_heatmap(by_ds: dict[str, list], out_dir: Path, dpi: int)
     # Avg recall per (strategy, dataset)
     recall: dict[str, dict[str, float]] = {s: {} for s in strategies}
     for ds in ds_present:
-        by_s: dict[str, list] = defaultdict(list)
+        by_s: dict[str, list[float]] = defaultdict(list)
         for r in _ranking_comparable(by_ds[ds]):
             by_s[r["retrieval_strategy"]].append(_f(r, "recall_at_k"))
         for s in strategies:
@@ -693,7 +770,9 @@ def plot_cross_strategy_heatmap(by_ds: dict[str, list], out_dir: Path, dpi: int)
 
 # ── Cross-dataset: decay policy line chart ────────────────────────────────────
 
-def plot_cross_decay_heatmap(by_ds: dict[str, list], out_dir: Path, dpi: int) -> None:
+def plot_cross_decay_heatmap(
+    by_ds: dict[str, list[dict[str, Any]]], out_dir: Path, dpi: int
+) -> None:
     """Grouped bars for balanced decay measurements across categorical datasets."""
     ds_present  = [d for d in DATASET_ORDER if d in by_ds]
     decay_order = ["linear", "logarithmic", "tiered", "exponential", "none"]
@@ -704,7 +783,7 @@ def plot_cross_decay_heatmap(by_ds: dict[str, list], out_dir: Path, dpi: int) ->
     for ds in ds_present:
         if _saturated(by_ds[ds]):
             continue
-        by_s: dict[str, list] = defaultdict(list)
+        by_s: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in _ranking_comparable(by_ds[ds]):
             by_s[r["retrieval_strategy"]].append(r)
         if not by_s:
@@ -761,7 +840,9 @@ def plot_cross_decay_heatmap(by_ds: dict[str, list], out_dir: Path, dpi: int) ->
 
 # ── Cross-dataset: composite breakdown ────────────────────────────────────────
 
-def plot_composite_breakdown(by_ds: dict[str, list], out_dir: Path, dpi: int) -> None:
+def plot_composite_breakdown(
+    by_ds: dict[str, list[dict[str, Any]]], out_dir: Path, dpi: int
+) -> None:
     ds_present = [d for d in DATASET_ORDER if d in by_ds]
 
     data: dict[str, list[float]] = {k: [] for k in ["w_recall","w_prec","w_mrr","w_temp"]}
@@ -774,7 +855,7 @@ def plot_composite_breakdown(by_ds: dict[str, list], out_dir: Path, dpi: int) ->
         mrr  = _f(best, "mrr")
         ta   = _f(best, "temporal_accuracy")
         gate = 1.0 if r10 >= cfg.composite.recall_gate else 0.0
-        aw   = _active_weight(ta)  # segments must sum to the renormalized total
+        aw   = _active_weight(ta, _temporal_count(best))  # segments sum to the renormalized total
         data["w_recall"].append(COMPOSITE_W["recall"]    * r10 * gate / aw)
         data["w_prec"  ].append(COMPOSITE_W["precision"] * p10 * gate / aw)
         data["w_mrr"   ].append(COMPOSITE_W["mrr"]       * mrr  * gate / aw)
@@ -823,7 +904,9 @@ def plot_composite_breakdown(by_ds: dict[str, list], out_dir: Path, dpi: int) ->
 
 # ── Cross-dataset: best-config summary table ──────────────────────────────────
 
-def plot_best_configs_summary(by_ds: dict[str, list], out_dir: Path, dpi: int) -> None:
+def plot_best_configs_summary(
+    by_ds: dict[str, list[dict[str, Any]]], out_dir: Path, dpi: int
+) -> None:
     ds_present = [d for d in DATASET_ORDER if d in by_ds]
 
     rows_out = []
@@ -887,7 +970,7 @@ def plot_best_configs_summary(by_ds: dict[str, list], out_dir: Path, dpi: int) -
 
 # ── Recommendations markdown ──────────────────────────────────────────────────
 
-def write_recommendations(by_ds: dict[str, list], out_path: Path) -> None:
+def write_recommendations(by_ds: dict[str, list[dict[str, Any]]], out_path: Path) -> None:
     lines = [
         "# MemTuner — Per-Dataset Configuration Recommendations",
         "",
@@ -936,13 +1019,13 @@ def write_recommendations(by_ds: dict[str, list], out_path: Path) -> None:
         phase = best.get("study_phase", "")
 
         # Strategy ranking for this dataset (condition-comparable cells only)
-        by_s: dict[str, list] = defaultdict(list)
+        by_s: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in _ranking_comparable(rows):
             by_s[r["retrieval_strategy"]].append(r)
         strat_rank = sorted(by_s, key=lambda s: -np.mean([_f(r, "recall_at_k") for r in by_s[s]]))
 
         # Memory type ranking
-        by_m: dict[str, list] = defaultdict(list)
+        by_m: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in rows:
             by_m[r["memory_type"]].append(r)
         mem_rank = sorted(by_m, key=lambda m: -np.mean([_composite(r) for r in by_m[m]]))
@@ -952,7 +1035,7 @@ def write_recommendations(by_ds: dict[str, list], out_path: Path) -> None:
         # ranking-comparable subset, which excludes the decay-swept cells.
         top_s_all = [r for r in rows if r["retrieval_strategy"] == strat_rank[0]]
         top_s_rows = _decay_comparable(top_s_all or rows)
-        by_d: dict[str, list] = defaultdict(list)
+        by_d: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in top_s_rows:
             by_d[r["decay_policy"]].append(r)
         decay_rank = sorted(by_d, key=lambda d: -np.mean([_f(r, "recall_at_k") for r in by_d[d]]))
@@ -995,7 +1078,7 @@ def write_recommendations(by_ds: dict[str, list], out_path: Path) -> None:
             f"**Composite breakdown**: `gate={1 if r10 >= cfg.composite.recall_gate else 0} × ("
             f"{COMPOSITE_W['recall']}×{r10:.4f} + {COMPOSITE_W['precision']}×{p10:.4f}"
             f" + {COMPOSITE_W['mrr']}×{mrr:.4f} + {COMPOSITE_W['temporal']}×{ta:.4f})"
-            f" / {_active_weight(ta):.2f} = {comp:.4f}`",
+            f" / {_active_weight(ta, _temporal_count(best)):.2f} = {comp:.4f}`",
             "",
             "**Strategy ranking** (avg Recall@10): "
             + " > ".join(f"`{s}` ({np.mean([_f(r,'recall_at_k') for r in by_s[s]]):.3f})"
@@ -1069,7 +1152,7 @@ def generate_plots(project_root: Path | None = None, dpi: int = 150,
     print(f"\n  {len(plot_files)} PNG files written to {plots_dir}/")
 
 
-def load_single_csv(csv_path: Path) -> dict[str, list[dict]]:
+def load_single_csv(csv_path: Path) -> dict[str, list[dict[str, Any]]]:
     """Load a single grid CSV and return the same {dataset: [rows]} structure.
 
     Useful when you want to plot just one run:
@@ -1084,7 +1167,7 @@ def load_single_csv(csv_path: Path) -> dict[str, list[dict]]:
         _dedup_fast_sweep,
         _resolve_dataset_name,
     )
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     try:
         with open(csv_path, newline="", encoding="utf-8") as f:
             for row in csv.DictReader(f):
@@ -1097,7 +1180,7 @@ def load_single_csv(csv_path: Path) -> dict[str, list[dict]]:
         print(f"  [warn] {csv_path.name}: {exc}", file=sys.stderr)
         return {}
     _backfill_unknown_datasets(rows, csv_path.name)
-    by_ds: dict[str, list[dict]] = defaultdict(list)
+    by_ds: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in _dedup_fast_sweep(rows, csv_path.name):
         if row["dataset_name"].startswith("unknown"):
             print(f"  [warn] {csv_path.name}: dropping cell with unidentifiable dataset",

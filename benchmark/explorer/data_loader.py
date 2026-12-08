@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from benchmark.exceptions.evaluation_errors import BenchmarkError
+from benchmark.exceptions.config_errors import BenchmarkError
 from benchmark.models.run_result import BenchmarkRunResult
 
 

@@ -144,6 +144,15 @@ class TestNDCGEvaluator:
         )
         assert result.value == 0.0
 
+    def test_ndcg_details_count_duplicate_relevant_ids_once(self) -> None:
+        result = self.evaluator.evaluate(
+            retrieved_ids=["A", "A", "X"],
+            expected_ids=["A"],
+        )
+
+        assert result.value == pytest.approx(1.0)
+        assert result.details["relevant_in_top_k"] == 1
+
     def test_ndcg_empty_retrieved(self) -> None:
         """Empty retrieval → NDCG = 0.0."""
         result = self.evaluator.evaluate(

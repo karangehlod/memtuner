@@ -1,7 +1,8 @@
 """Adapter for TF-IDF - sparse vector retrieval."""
 
+import importlib
 import time
-from typing import Any
+from typing import Any, Protocol, cast
 
 from benchmark.retrieval.metrics_utils import compute_metric_summary
 from benchmark.retrieval.strategies.base import (
@@ -9,6 +10,34 @@ from benchmark.retrieval.strategies.base import (
     RetrievalStrategy,
     RetrievalStrategyRegistry,
 )
+
+
+class _TfidfVectorizer(Protocol):
+    def fit_transform(self, raw_documents: list[str]) -> Any: ...
+
+    def transform(self, raw_documents: list[str]) -> Any: ...
+
+
+class _TfidfVectorizerFactory(Protocol):
+    def __call__(
+        self,
+        *,
+        max_features: int,
+        lowercase: bool,
+        token_pattern: str,
+    ) -> _TfidfVectorizer: ...
+
+
+class _CosineSimilarity(Protocol):
+    def __call__(self, query_vector: Any, tfidf_matrix: Any) -> Any: ...
+
+
+class _SklearnTextModule(Protocol):
+    TfidfVectorizer: _TfidfVectorizerFactory
+
+
+class _SklearnPairwiseModule(Protocol):
+    cosine_similarity: _CosineSimilarity
 
 
 class TFIDFAdapter(RetrievalStrategy):
@@ -20,12 +49,12 @@ class TFIDFAdapter(RetrievalStrategy):
 
     name = "tfidf"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
-        self.vectorizer = None
-        self.tfidf_matrix = None
+        self.vectorizer: _TfidfVectorizer | None = None
+        self.tfidf_matrix: Any | None = None
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
         self.config: dict[str, Any] = {}
         self.num_queries = 0
         self.errors = 0
@@ -45,13 +74,16 @@ class TFIDFAdapter(RetrievalStrategy):
             start = time.time()
             self.start_time = start
 
-            # Try to import sklearn
+            vectorizer_factory: _TfidfVectorizerFactory | None = None
             try:
-                from sklearn.feature_extraction.text import TfidfVectorizer
-
-                self.use_sklearn = True
-            except ImportError:
-                self.use_sklearn = False
+                text_module = cast(
+                    "_SklearnTextModule",
+                    importlib.import_module("sklearn.feature_extraction.text"),
+                )
+                vectorizer_factory = text_module.TfidfVectorizer
+            except (ImportError, AttributeError):
+                pass
+            self.use_sklearn = vectorizer_factory is not None
 
             # Store documents
             self.documents = {}
@@ -66,10 +98,8 @@ class TFIDFAdapter(RetrievalStrategy):
                 texts.append(content)
 
             # Initialize vectorizer if available
-            if self.use_sklearn and texts:
-                from sklearn.feature_extraction.text import TfidfVectorizer
-
-                self.vectorizer = TfidfVectorizer(
+            if vectorizer_factory is not None and texts:
+                self.vectorizer = vectorizer_factory(
                     max_features=1000,
                     lowercase=True,
                     token_pattern=r"\b\w+\b",
@@ -108,9 +138,13 @@ class TFIDFAdapter(RetrievalStrategy):
                 query_vector = self.vectorizer.transform([query])
 
                 # Compute cosine similarity
-                from sklearn.metrics.pairwise import cosine_similarity
-
-                similarities = cosine_similarity(query_vector, self.tfidf_matrix)[0]
+                pairwise_module = cast(
+                    "_SklearnPairwiseModule",
+                    importlib.import_module("sklearn.metrics.pairwise"),
+                )
+                similarities = pairwise_module.cosine_similarity(
+                    query_vector, self.tfidf_matrix
+                )[0]
 
                 # Rank by similarity
                 ranked = sorted(

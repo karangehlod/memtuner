@@ -22,6 +22,7 @@ import contextlib
 import math
 import os
 import time
+from collections.abc import Mapping
 
 import httpx
 
@@ -34,7 +35,6 @@ try:
     from sentence_transformers import CrossEncoder as _CrossEncoder
     _CROSSENCODER_AVAILABLE = True
 except ImportError:
-    _CrossEncoder = None
     _CROSSENCODER_AVAILABLE = False
 
 try:
@@ -51,6 +51,7 @@ from benchmark.models.memory_event import MemoryEvent
 # CrossEncoder model cache — same pattern as EmbeddingsStrategy model cache.
 # Avoids reloading weights for every cell.
 _CE_MODEL_CACHE: dict[str, _CrossEncoder] = {}
+_BM25_CANDIDATE_CACHE: dict[str, dict[str, list[tuple[str, float]]]] = {}
 
 # CrossEncoder pairwise scoring hangs on both MPS (Apple Silicon) and CPU with
 # Python 3.13 / macOS ARM — the same class of issues affecting loky subprocesses.
@@ -75,7 +76,7 @@ def _get_crossencoder(model_name: str) -> _CrossEncoder:
 
 def _ngram_overlap(a: str, b: str, n: int = 3) -> float:
     """Jaccard similarity of character n-grams between two strings."""
-    def ngrams(s: str) -> set:
+    def ngrams(s: str) -> set[str]:
         s = s.lower()
         return {s[i : i + n] for i in range(max(0, len(s) - n + 1))}
     sa, sb = ngrams(a), ngrams(b)
@@ -120,7 +121,7 @@ class LLMRerankStrategy(RetrievalStrategy):
         "BAAI/bge-reranker-v2-m3": 2200,
     }
     _MAX_RETRIES = 3
-    _BASE_RETRY_DELAY_SECONDS = 1.0
+    _BASE_RETRY_DELAY_SECONDS: float = 1.0
 
     def __init__(
         self,
@@ -195,7 +196,7 @@ class LLMRerankStrategy(RetrievalStrategy):
         if _corp_hash is None and self._memories:
             import hashlib as _hl
             _corp_hash = _hl.md5("|".join(sorted(self._memories.keys())).encode()).hexdigest()[:12]
-            self._corpus_hash_cache = _corp_hash  # type: ignore[attr-defined]
+            self._corpus_hash_cache = _corp_hash
 
         _module_cache = getattr(__import__("benchmark.memory.strategies.llm_rerank_strategy",
                                            fromlist=["_BM25_CANDIDATE_CACHE"]),
@@ -255,7 +256,7 @@ class LLMRerankStrategy(RetrievalStrategy):
             if event is None:
                 continue
             memory_ids.append(memory_id)
-            pairs.append([query, event.content])
+            pairs.append((query, event.content))
             bm25_scores[memory_id] = bm25_norm
 
         if not pairs:
@@ -370,7 +371,7 @@ class LLMRerankStrategy(RetrievalStrategy):
         )
         return "local_overlap"
 
-    def _build_client(self):
+    def _build_client(self) -> httpx.Client | None:
         if httpx is None:
             return None
         if self._provider == "hf_inference":
@@ -379,11 +380,15 @@ class LLMRerankStrategy(RetrievalStrategy):
                 headers["Authorization"] = f"Bearer {self._hf_api_token}"
             if self._hf_endpoint_url:
                 return httpx.Client(headers=headers, timeout=self._hf_timeout)
+            if self._hf_base_url is None:
+                raise RuntimeError("HF reranker base URL is not configured")
             return httpx.Client(base_url=self._hf_base_url, headers=headers, timeout=self._hf_timeout)
         if self._provider == "ollama":
             headers = {"Content-Type": "application/json"}
             if self._ollama_api_key:
                 headers["Authorization"] = f"Bearer {self._ollama_api_key}"
+            if self._ollama_base_url is None:
+                raise RuntimeError("Ollama reranker base URL is not configured")
             return httpx.Client(
                 base_url=self._ollama_base_url,
                 headers=headers,
@@ -431,7 +436,7 @@ class LLMRerankStrategy(RetrievalStrategy):
             return [float(item.get("score", 0.0)) for item in data]
         raise RuntimeError("Unexpected Ollama reranker response format")
 
-    def _post_with_retry(self, endpoint: str, payload: dict) -> httpx.Response:
+    def _post_with_retry(self, endpoint: str, payload: Mapping[str, object]) -> httpx.Response:
         if self._client is None:
             raise RuntimeError("Reranker client is not configured")
 
@@ -464,4 +469,4 @@ class LLMRerankStrategy(RetrievalStrategy):
                 return max(float(retry_after), 0.0)
             except ValueError:
                 pass
-        return self._BASE_RETRY_DELAY_SECONDS * (2**attempt)
+        return math.ldexp(self._BASE_RETRY_DELAY_SECONDS, attempt)

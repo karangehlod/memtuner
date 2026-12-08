@@ -6,15 +6,23 @@ Fails fast on any config issues.
 
 from __future__ import annotations
 
+import importlib
 import os
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
-
-import yaml
+from typing import Any, Protocol, TextIO, cast
 
 from benchmark.config.schema import BenchmarkConfig
 from benchmark.exceptions.config_errors import ConfigLoadError, ConfigValidationError
+
+
+class _YamlModule(Protocol):
+    YAMLError: type[Exception]
+
+    def safe_load(self, stream: TextIO) -> Any: ...
+
+
+yaml = cast("_YamlModule", importlib.import_module("yaml"))
 
 
 def load_config_from_path(config_path: Path) -> BenchmarkConfig:

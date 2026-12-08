@@ -51,7 +51,8 @@ class NarrativeQAAdapter(DatasetAdapter):
         if not data:
             raise ValidationError("NarrativeQA dataset is empty")
 
-        all_memories, all_queries = {}, []
+        all_memories: dict[int, list[GoldMemoryEvent]] = {}
+        all_queries = []
 
         for n_idx, narrative in enumerate(data):
             try:

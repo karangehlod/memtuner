@@ -59,7 +59,7 @@ class Mem0Store(MemoryWriter, MemoryReader):
         *,
         namespace: str | None = None,
         client: Any | None = None,
-        mem0_config: dict | None = None,
+        mem0_config: dict[str, Any] | None = None,
         module_name: str = "mem0_store",
         **_kwargs: object,
     ) -> None:
@@ -92,10 +92,13 @@ class Mem0Store(MemoryWriter, MemoryReader):
         self._vendor_user_ids: set[str] = set()
 
     @staticmethod
-    def _build_client(mem0_config: dict | None) -> Any:
+    def _build_client(mem0_config: dict[str, Any] | None) -> Any:
+        from importlib import import_module
+
         try:
-            from mem0 import Memory
-        except ImportError as exc:  # pragma: no cover - environment-dependent
+            mem0_module: Any = import_module("mem0")
+            Memory = mem0_module.Memory
+        except (ImportError, AttributeError) as exc:  # pragma: no cover - environment-dependent
             raise RuntimeError(
                 "Mem0Store requires the mem0 SDK: pip install mem0ai. "
                 "For tests, inject a fake via Mem0Store(client=...)."
@@ -109,7 +112,7 @@ class Mem0Store(MemoryWriter, MemoryReader):
         return Memory()
 
     @staticmethod
-    def _load_arena_config() -> dict | None:
+    def _load_arena_config() -> dict[str, Any] | None:
         """Load the mem0_config block from configs/arena/mem0.yaml, if any."""
         path = Path(__file__).resolve().parents[3] / "configs" / "arena" / "mem0.yaml"
         if not path.exists():
@@ -226,7 +229,7 @@ class Mem0Store(MemoryWriter, MemoryReader):
         )
 
     @staticmethod
-    def _normalize_search_results(raw: Any) -> list[dict]:
+    def _normalize_search_results(raw: Any) -> list[dict[str, Any]]:
         """Accept both Mem0 result shapes: {'results': [...]} and bare list."""
         if isinstance(raw, dict):
             results = raw.get("results", [])

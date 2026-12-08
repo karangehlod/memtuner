@@ -96,9 +96,12 @@ class ZepStore(MemoryWriter, MemoryReader):
 
     @staticmethod
     def _build_client(api_key: str | None) -> Any:
+        from importlib import import_module
+
         try:
-            from zep_cloud.client import Zep
-        except ImportError as exc:  # pragma: no cover - environment-dependent
+            zep_module: Any = import_module("zep_cloud.client")
+            Zep = zep_module.Zep
+        except (ImportError, AttributeError) as exc:  # pragma: no cover - environment-dependent
             raise RuntimeError(
                 "ZepStore requires the zep-cloud SDK: pip install zep-cloud. "
                 "For tests, inject a fake via ZepStore(client=...)."

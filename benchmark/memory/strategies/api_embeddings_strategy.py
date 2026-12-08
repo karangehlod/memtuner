@@ -150,7 +150,7 @@ class ApiEmbeddingsStrategy(RetrievalStrategy):
         top_k: int = 5,
         user_id: str | None = None,
     ) -> list[tuple[str, float]]:
-        if not self._memories or self._embedding_matrix is None:
+        if not self._memories or self._embedding_matrix is None or self._norms is None:
             return []
 
         if query in self._query_cache:

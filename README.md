@@ -123,6 +123,8 @@ You have a system with poor recall and you're not sure whether it's the embeddin
 
 Each phase seeds the next from its winner. The BM25 weight found in Phase 3 flows into Phase 4 decay cells; the best embedding from Phase 2 flows into all later phases.
 
+Here, “adaptive” describes the multi-phase experiment schedule. The separate `adaptive` retrieval strategy uses deterministic keyword rules to route queries; it is neither gold-labeled oracle routing nor feedback-trained learning.
+
 ```mermaid
 flowchart LR
     DS[(Dataset\nGold JSON)] --> P1
@@ -460,6 +462,20 @@ memtuner study --gold-dataset data/input/locomo10.json --mode quick
 python scripts/study_runner.py --gold-dataset data/input/locomo10.json --mode quick
 ```
 
+For a direct Cartesian sweep of explicit retrieval parameters, use `memtuner sweep`:
+
+```bash
+memtuner sweep --dataset data/input/locomo10.json \
+  --strategies bm25 --k-values 5 --k-values 10 \
+  --lambdas 0 --lambdas 0.05 --alphas 0 --alphas 0.5 \
+  --output data/output
+```
+
+Each combination runs independently. `--k-values` sets Recall@K for the scenario and evaluators;
+`--lambdas` sets the decay rate, and `--alphas` sets the decay-ranking weight. K must be 1–100;
+lambda and alpha must be 0–1. Results are written to `sweep_results.json`. This explicit grid is
+separate from the adaptive multi-phase `memtuner study` workflow.
+
 ### Run options
 
 | Flag | Default | Description |
@@ -471,7 +487,7 @@ python scripts/study_runner.py --gold-dataset data/input/locomo10.json --mode qu
 | `--seed N` | `42` | Single random seed |
 | `--seeds N [N ...]` | `[--seed]` | Multiple seeds for bootstrap CIs, e.g. `--seeds 42 123 456` |
 | `--test-holdout-fraction F` | `0.20` | Validation fraction used for phase selection; `0` is exploratory only. |
-| `--final-test-holdout-fraction F` | `0` | Optional untouched tail reserved for one final rerun of the validation winner. The validation and final fractions must sum to less than `1`. |
+| `--final-test-holdout-fraction F` | `0` | Optional untouched tail. The configuration is selected by mean validation composite across seeds, then tested once per configured seed; successful runs are aggregated and failed/missing seeds are reported. Validation and final fractions must sum to less than `1`. |
 | `--early-stop-patience N` | `3` | Phase 4 early-stopping patience; `0` disables |
 | `--ollama-url URL` | none | Ollama / OpenAI-compatible judge endpoint |
 | `--judge-model MODEL` | none | LLM judge model, e.g. `nemotron-3-nano:4b` |

@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 
-def main():
+def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser(

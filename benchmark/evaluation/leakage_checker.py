@@ -5,6 +5,8 @@ indexed memory corpus — which would mean the benchmark is testing
 memorization, not retrieval generalization.
 """
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 
@@ -15,7 +17,7 @@ class LeakageReport:
     leaked_count: int
     total_queries: int
     total_memories: int
-    leaked_queries: list[dict]
+    leaked_queries: list[dict[str, str | int]]
     is_clean: bool
 
     def summary(self) -> str:
@@ -30,6 +32,15 @@ class LeakageReport:
 
 def _normalize(text: str) -> str:
     return re.sub(r'[^a-z0-9 ]', ' ', text.lower())
+
+
+def _corpus_fingerprint(memory_contents: dict[str, str]) -> str:
+    corpus = json.dumps(
+        sorted(memory_contents.items()),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(corpus.encode("utf-8")).hexdigest()
 
 
 class LeakageChecker:
@@ -49,11 +60,11 @@ class LeakageChecker:
 
     def __init__(self, min_overlap_chars: int = 20):
         self.min_overlap_chars = min_overlap_chars
-        self.leaked_queries: list[dict] = []
+        self.leaked_queries: list[dict[str, str | int]] = []
         self.total_queries: int = 0
         self.total_memories: int = 0
         self._ngram_index: dict[str, str] | None = None
-        self._indexed_memory_ids: frozenset[str] = frozenset()
+        self._indexed_corpus_fingerprint: str | None = None
 
     def build_index(self, memory_contents: dict[str, str]) -> None:
         """Pre-build the n-gram index over memory contents.
@@ -73,7 +84,7 @@ class LeakageChecker:
                 if ng not in ngram_to_memory:
                     ngram_to_memory[ng] = memory_id
         self._ngram_index = ngram_to_memory
-        self._indexed_memory_ids = frozenset(memory_contents.keys())
+        self._indexed_corpus_fingerprint = _corpus_fingerprint(memory_contents)
         self.total_memories = len(memory_contents)
 
     def check(self, queries: list[str], memory_contents: dict[str, str]) -> "LeakageReport":
@@ -95,8 +106,8 @@ class LeakageChecker:
         self.leaked_queries = []
 
         # Rebuild index only when corpus has changed; reuse cached index otherwise.
-        current_ids = frozenset(memory_contents.keys())
-        if self._ngram_index is None or current_ids != self._indexed_memory_ids:
+        current_fingerprint = _corpus_fingerprint(memory_contents)
+        if self._ngram_index is None or current_fingerprint != self._indexed_corpus_fingerprint:
             import logging as _logging
             _logging.getLogger(__name__).debug(
                 "[LEAKAGE] %s ngram index for %d memories",
@@ -109,7 +120,9 @@ class LeakageChecker:
             _logging.getLogger(__name__).debug(
                 "[LEAKAGE] Reusing cached ngram index (%d memories)", len(memory_contents)
             )
-        ngram_to_memory = self._ngram_index  # type: ignore[assignment]
+        if self._ngram_index is None:
+            raise RuntimeError("Failed to build the leakage-check n-gram index")
+        ngram_to_memory = self._ngram_index
 
         # For each query, probe the ngram set with a sliding window.
         for query in queries:

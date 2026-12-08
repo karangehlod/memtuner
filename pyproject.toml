@@ -64,6 +64,11 @@ dev = [
     "mypy>=1.5",
     "ruff>=0.6",
     "hypothesis>=6.75",
+    "types-psutil>=7.2.2.20261206",
+    "types-psycopg2>=2.9.21.20261206",
+    "types-PyYAML>=6.0.12.20261206",
+    "scipy-stubs>=1.17.1.5",
+    "types-hnswlib>=0.8.0.20261021",
 ]
 
 [project.urls]
@@ -87,7 +92,6 @@ include = ["benchmark*", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-asyncio_default_fixture_loop_scope = "function"
 markers = [
     "unit: Pure logic tests with no I/O",
     "contract: Interface compliance tests",
@@ -98,6 +102,8 @@ markers = [
 strict = true
 warn_return_any = true
 python_version = "3.11"
+mypy_path = "$MYPY_CONFIG_FILE_DIR/scripts:$MYPY_CONFIG_FILE_DIR/typings"
+explicit_package_bases = true
 plugins = ["pydantic.mypy"]
 
 [tool.ruff]
@@ -122,7 +128,7 @@ ignore = [
     "RUF002",  # Ambiguous unicode in docstrings — intentional math symbols
     "RUF003",  # Ambiguous unicode in comments — intentional math symbols
     "RUF012",  # Mutable class-level defaults — used for strategy-to-extra mapping
-    "TC001",   # Move import into TYPE_CHECKING — runtime-needed imports
+    "TCH001", # Move import into TYPE_CHECKING — runtime-needed imports
     "TC003",   # Move stdlib import into TYPE_CHECKING — runtime-needed imports
     "E501",    # Line too long — enforced at 120 via per-file-ignores where needed
     "N806",    # Variable in function should be lowercase — constants in local scope

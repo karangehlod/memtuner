@@ -68,7 +68,7 @@ class LoCoMoPack(BenchmarkPack):
     Tests multi-session conversational memory and event continuity.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._data: list[dict[str, Any]] = []
         self._loaded = False
 
@@ -285,7 +285,7 @@ Paper: ACL 2024 - "Evaluating Very Long-Term Conversational Memory of LLM Agents
 """
 
 
-def _count_sessions(conv_data: dict) -> int:
+def _count_sessions(conv_data: dict[str, Any]) -> int:
     """Count number of sessions in a LoCoMo conversation."""
     count = 0
     for key in conv_data:
@@ -294,7 +294,9 @@ def _count_sessions(conv_data: dict) -> int:
     return count
 
 
-def _extract_sessions(conv_data: dict) -> list[tuple[str, list[dict], str]]:
+def _extract_sessions(
+    conv_data: dict[str, Any],
+) -> list[tuple[str, list[dict[str, Any]], str]]:
     """Extract sessions in chronological order.
 
     Returns list of (session_key, turns, date_time).

@@ -17,19 +17,27 @@ Latency: 10-50ms | Cost: Low | Accuracy: Very Good (approx) | Setup: 1 hour
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
-try:
-    from sentence_transformers import SentenceTransformer
-except ImportError:
-    SentenceTransformer = None
-
-try:
+if TYPE_CHECKING:
     import hnswlib
+    from sentence_transformers import SentenceTransformer
 
     HNSWLIB_AVAILABLE = True
-except ImportError:
-    HNSWLIB_AVAILABLE = False
+else:
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        SentenceTransformer = None
+
+    try:
+        import hnswlib
+
+        HNSWLIB_AVAILABLE = True
+    except ImportError:
+        HNSWLIB_AVAILABLE = False
 
 from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
 from benchmark.models.memory_event import MemoryEvent
@@ -54,7 +62,11 @@ class PgVectorStrategy(RetrievalStrategy):
         self._embeddings: dict[str, np.ndarray] = {}
         self._id_to_index: dict[str, int] = {}
         self._index_to_id: dict[int, str] = {}
-        self._hnsw_index = None
+        self._hnsw_index: hnswlib.Index | None = None
+        self._clusters: dict[int, list[str]] = {}
+        self._centroids: list[np.ndarray] = []
+        self._nlist = 0
+        self._nprobe = 0
         self._dimension: int = 0
         # HNSW parameters matching pgvector defaults
         self._ef_construction: int = 64
@@ -72,7 +84,7 @@ class PgVectorStrategy(RetrievalStrategy):
         self._embeddings = {}
         self._id_to_index = {}
         self._index_to_id = {}
-        self._clusters = None  # Reset IVF clusters
+        self._clusters = {}  # Reset IVF clusters
 
         # Compute embeddings
         texts = []
@@ -104,14 +116,15 @@ class PgVectorStrategy(RetrievalStrategy):
     def _build_hnsw_index(self, embeddings: np.ndarray) -> None:
         """Build hnswlib HNSW index."""
         n = len(embeddings)
-        self._hnsw_index = hnswlib.Index(space="cosine", dim=self._dimension)
-        self._hnsw_index.init_index(
+        hnsw_index = hnswlib.Index(space="cosine", dim=self._dimension)
+        self._hnsw_index = hnsw_index
+        hnsw_index.init_index(
             max_elements=n,
             ef_construction=self._ef_construction,
             M=self._M,
         )
-        self._hnsw_index.add_items(embeddings, list(range(n)))
-        self._hnsw_index.set_ef(self._ef_search)
+        hnsw_index.add_items(embeddings, list(range(n)))
+        hnsw_index.set_ef(self._ef_search)
 
     def retrieve(
         self,
@@ -142,9 +155,13 @@ class PgVectorStrategy(RetrievalStrategy):
         user_id: str | None,
     ) -> list[tuple[str, float]]:
         """Use hnswlib for ANN search."""
+        hnsw_index = self._hnsw_index
+        if hnsw_index is None:
+            raise RuntimeError("HNSW index is not initialized")
+
         # Request more candidates to filter by user_id after
         search_k = min(top_k * 3, len(self._memories))
-        labels, distances = self._hnsw_index.knn_query(query_embedding.reshape(1, -1), k=search_k)
+        labels, distances = hnsw_index.knn_query(query_embedding.reshape(1, -1), k=search_k)
 
         results = []
         for idx, dist in zip(labels[0], distances[0]):
@@ -177,7 +194,7 @@ class PgVectorStrategy(RetrievalStrategy):
         This guarantees different results from exact cosine (EmbeddingsStrategy)
         because some true top-k results live in unvisited clusters.
         """
-        if not hasattr(self, "_clusters") or self._clusters is None:
+        if not self._clusters:
             self._build_ivf_clusters()
 
         # Find nprobe nearest cluster centroids
@@ -225,7 +242,7 @@ class PgVectorStrategy(RetrievalStrategy):
 
         # Initialise centroids with k-means++ (spread initial seeds)
         rng = np.random.default_rng(seed=42)
-        centroid_indices = [rng.integers(0, n)]
+        centroid_indices = [int(rng.integers(0, n))]
         for _ in range(self._nlist - 1):
             dists = np.array([
                 min(float(np.dot(embs[i] - embs[c], embs[i] - embs[c])) for c in centroid_indices)

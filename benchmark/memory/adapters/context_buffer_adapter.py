@@ -21,7 +21,7 @@ class ContextBufferAdapter(MemoryAdapter):
 
     name = "context_buffer"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.context: dict[str, dict[str, Any]] = {}
         self.task_context: dict[str, list[str]] = {}
         self._per_query_results: list[list[dict[str, Any]]] = []

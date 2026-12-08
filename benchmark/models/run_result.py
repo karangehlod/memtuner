@@ -34,6 +34,11 @@ class ScenarioMetrics(BaseModel):
     contamination_rate: float = Field(..., ge=0.0, le=1.0, description="Contamination rate")
     precision_at_k: float = Field(default=0.0, ge=0.0, le=1.0, description="Precision@K")
     temporal_accuracy: float = Field(..., ge=0.0, le=1.0, description="Temporal accuracy")
+    temporal_query_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of queries for which temporal accuracy was applicable",
+    )
     module_accuracy: float = Field(default=1.0, ge=0.0, le=1.0, description="Module accuracy")
     mrr: float = Field(default=0.0, ge=0.0, le=1.0, description="Mean Reciprocal Rank")
     ndcg: float = Field(default=0.0, ge=0.0, le=1.0, description="NDCG@K")
@@ -101,6 +106,7 @@ class BenchmarkRunResult(BaseModel):
         cost_summary: Cost breakdown.
         aggregate_recall_at_k: Weighted average recall across scenarios.
         aggregate_temporal_accuracy: Weighted average temporal accuracy.
+        aggregate_temporal_query_count: Number of temporal-applicable queries.
         aggregate_contamination_rate: Weighted average contamination rate.
     """
 
@@ -132,6 +138,11 @@ class BenchmarkRunResult(BaseModel):
         ge=0.0,
         le=1.0,
         description="Weighted average temporal accuracy",
+    )
+    aggregate_temporal_query_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of temporal-applicable queries across scenarios",
     )
     aggregate_contamination_rate: float = Field(
         default=0.0,

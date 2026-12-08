@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from benchmark.gold.adapters import ValidationReport
+from benchmark.gold.adapters import ValidationIssue, ValidationReport
 from benchmark.gold.statistics import DatasetStatistics, StatisticsFormatter
 
 # ============================================================================
@@ -263,7 +263,7 @@ class HTMLReporter(Reporter):
         return html
 
     @staticmethod
-    def _format_issues(issues: list) -> str:
+    def _format_issues(issues: list[ValidationIssue]) -> str:
         """Format validation issues as HTML table."""
         if not issues:
             return "<p>No validation issues found.</p>"

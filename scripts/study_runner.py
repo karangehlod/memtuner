@@ -39,12 +39,20 @@ Outputs (inside --output-dir):
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from benchmark.workload.study_aggregator import ConfigurationSelection, StudyAggregator
+    from benchmark.workload.study_matrix import StudyCell, StudyExpander
+    from benchmark.workload.study_scheduler import StudyRunResult, StudyScheduler
 
 # Ensure the project root (parent of scripts/) is on sys.path so that
 # `import benchmark` works whether this script is run from the project root,
@@ -108,7 +116,7 @@ except ImportError:
     pass  # certifi not installed — SSL errors may still appear, but are cosmetic
 
 
-def main():
+def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -397,7 +405,7 @@ Examples:
     _load_dotenv(project_root)
 
     # ── Load study config YAML (model lists, benchmark settings) ────────────────
-    _study_cfg: dict = {}
+    _study_cfg: dict[str, Any] = {}
     _study_config_path = getattr(args, "study_config", "configs/study_defaults.yaml") or ""
     if _study_config_path:
         import yaml as _yaml
@@ -519,7 +527,7 @@ Examples:
     from benchmark.resources.hw_probe import GPU_VRAM_MB as _HW_VRAM
     try:
         import torch as _t
-        _torch_threads = _t.get_num_threads()
+        _torch_threads = str(_t.get_num_threads())
     except Exception:
         _torch_threads = "n/a"
 
@@ -566,7 +574,7 @@ Examples:
                         run_id=run_id, output_dir=output_dir)
 
 
-def _print_phase_desc(desc: dict):
+def _print_phase_desc(desc: dict[str, object]) -> None:
     if desc.get("embedding_models"):
         print(f"  Embedding models:   {desc['embedding_models']}")
     if desc.get("embedding_backends"):
@@ -605,7 +613,7 @@ def _dataset_label_from_csv(csv_path: Path) -> str:
     return csv_path.parent.name
 
 
-def _print_narrative_summary(per_dataset_summaries: dict) -> None:
+def _print_narrative_summary(per_dataset_summaries: dict[str, dict[str, Any]]) -> None:
     """Print a concise winner-per-dataset table to stdout."""
     print()
     print(f"    {'Dataset':<22}  {'Best strategy':<18}  {'Recall@K':>8}  Why it wins")
@@ -676,15 +684,15 @@ def _rename_csv_descriptively(csv_path: Path) -> Path:
         _max_tokens = 4
 
     try:
-        rows: list[dict] = []
+        rows: list[dict[str, str | None]] = []
         with open(csv_path, newline="", encoding="utf-8") as f:
             rows = list(_csv.DictReader(f))
         if not rows:
             return csv_path
 
-        nq      = int(rows[0].get("total_queries", 0))
+        nq      = int(rows[0].get("total_queries") or 0)
         ds      = _DS_NAMES.get(nq, f"ds{nq}")
-        phases  = sorted({r.get("study_phase", "") for r in rows if r.get("study_phase")})
+        phases  = sorted({phase for r in rows if (phase := r.get("study_phase"))})
         p_short = [_PHASE_SHORT.get(p, p.replace("phase", "p")) for p in phases]
         phase_str = "_".join(p_short[:_max_tokens])
         if len(p_short) > _max_tokens:
@@ -728,7 +736,9 @@ def _trigger_report_generation(project_root: str) -> None:
     _t.start()
 
 
-def _write_leaderboards_json(agg, dataset_label: str, run_id: str) -> Path | None:
+def _write_leaderboards_json(
+    agg: StudyAggregator, dataset_label: str, run_id: str
+) -> Path | None:
     """Write benchmark_results/leaderboards.json from study_aggregator output.
 
     This is the canonical output file — always reflects the most recent real run.
@@ -996,7 +1006,7 @@ def _write_leaderboards_json(agg, dataset_label: str, run_id: str) -> Path | Non
     return out_path
 
 
-def _print_summary(agg):
+def _print_summary(agg: StudyAggregator) -> None:
     import os as _os
     _k = int(_os.environ.get("BENCHMARK_RECALL_K", "10"))
     print()
@@ -1255,7 +1265,12 @@ def _ensure_all_datasets(data_dir: Path, project_root: str) -> None:
         print("  Run manually: python scripts/prepare_datasets.py --download --convert")
 
 
-def _run_multi_dataset(args, gold_paths: list, phases: list, project_root: str) -> None:
+def _run_multi_dataset(
+    args: argparse.Namespace,
+    gold_paths: list[Path],
+    phases: list[int],
+    project_root: str,
+) -> None:
     """Run benchmark on multiple datasets sequentially, then auto-merge into one report."""
     from datetime import datetime
 
@@ -1358,7 +1373,7 @@ def _run_multi_dataset(args, gold_paths: list, phases: list, project_root: str) 
         output_dir.mkdir(parents=True, exist_ok=True)
 
         all_results = []
-        per_dataset_summaries: dict = {}
+        per_dataset_summaries: dict[str, dict[str, Any]] = {}
         for csv_path in written_csvs:
             src_id = csv_path.parent.name
             agg = StudyAggregator.from_csv(csv_path, source_run_id=src_id)
@@ -1412,8 +1427,70 @@ def _run_multi_dataset(args, gold_paths: list, phases: list, project_root: str) 
         _trigger_report_generation(project_root)
 
 
+class _FinalTestScheduler(Protocol):
+    def run(
+        self,
+        cells: list[StudyCell],
+        gold_dataset_path: str,
+        evaluation_horizon: int,
+    ) -> list[StudyRunResult]: ...
+
+
+def _run_final_test_protocol(
+    *,
+    selection: ConfigurationSelection | None,
+    scheduler: _FinalTestScheduler,
+    configured_seeds: list[int],
+    holdout_fraction: float,
+    gold_dataset_path: str,
+    evaluation_horizon: int,
+    ollama_base_url: str,
+) -> dict[str, object]:
+    metadata: dict[str, object] = {
+        "status": "not_requested" if holdout_fraction == 0.0 else "not_run",
+        "holdout_fraction": holdout_fraction,
+    }
+    if holdout_fraction == 0.0:
+        return metadata
+    if selection is None:
+        metadata["reason"] = "No successful validation cell was available."
+        return metadata
+
+    from benchmark.workload.study_aggregator import aggregate_final_test_results
+    from benchmark.workload.study_matrix import build_final_test_cells
+
+    selected = selection.result
+    final_cells = build_final_test_cells(
+        selected,
+        seeds=configured_seeds,
+        holdout_fraction=holdout_fraction,
+        ollama_base_url=ollama_base_url,
+    )
+    print(
+        f"\n  Final test: evaluating the validation winner on the untouched tail "
+        f"for {len(final_cells)} configured seeds..."
+    )
+    final_results = scheduler.run(
+        cells=final_cells,
+        gold_dataset_path=gold_dataset_path,
+        evaluation_horizon=evaluation_horizon,
+    )
+    metadata.update({
+        "selected_validation_cell_id": selected.cell_id,
+        "selected_validation_cell_ids": list(selection.validation_cell_ids),
+        "validation_mean_composite_score": selection.mean_composite_score,
+        "validation_successful_runs": selection.validation_runs,
+        "validation_seeds": list(selection.validation_seeds),
+    })
+    metadata.update(aggregate_final_test_results(final_results, configured_seeds=configured_seeds))
+    return metadata
+
+
 def _run_single_dataset(
-    args, gold_path: Path, phases: list, project_root: str,
+    args: argparse.Namespace,
+    gold_path: Path,
+    phases: list[int],
+    project_root: str,
     run_id: str | None = None,
     output_dir: Path | None = None,
 ) -> Path | None:
@@ -1627,7 +1704,7 @@ def _run_single_dataset(
     else:
         effective_api_models = _raw_api_models
 
-    effective_ollama_models = []   # Ollama connects via api_models + BENCHMARK_OPENAI_BASE_URL
+    effective_ollama_models: list[str] = []   # Ollama connects via api_models + BENCHMARK_OPENAI_BASE_URL
     effective_rerankers     = _filter_rerankers(_base_rerankers)
 
     # CrossEncoder reranking requires CUDA — MPS and CPU hang on macOS ARM.
@@ -1812,63 +1889,16 @@ def _run_single_dataset(
 
     agg = StudyAggregator(all_results, dataset_name=gold_path.stem)
     reporter = StudyReporter(output_dir)
-    final_test_metadata: dict = {
-        "status": "not_requested" if final_test_fraction == 0.0 else "not_run",
-        "holdout_fraction": final_test_fraction,
-    }
-    if final_test_fraction > 0.0:
-        selected = agg.best_overall()
-        if selected is None:
-            final_test_metadata["reason"] = "No successful validation cell was available."
-        else:
-            from benchmark.workload.matrix import DecaySpec
-            from benchmark.workload.study_matrix import StudyCell
-
-            final_cell = StudyCell(
-                memory_type=selected.memory_type,
-                retrieval_strategy=selected.retrieval_strategy,
-                decay=DecaySpec(
-                    policy=selected.decay_policy,
-                    lambda_value=selected.lambda_value,
-                    pruning_threshold=selected.pruning_threshold,
-                ),
-                workload_profile=selected.workload_profile,
-                embedding_model=selected.embedding_model,
-                embedding_backend=selected.embedding_backend,
-                bm25_weight=selected.bm25_weight,
-                reranker_model=selected.reranker_model,
-                ollama_base_url=args.ollama_url or "",
-                test_holdout_fraction=final_test_fraction,
-                query_start_fraction=1.0 - final_test_fraction,
-                query_end_fraction=1.0,
-                seed=selected.seed,
-                study_phase="final_test",
-            )
-            print("\n  Final test: rerunning the validation winner on the untouched tail...")
-            final_results = scheduler.run(
-                cells=[final_cell],
-                gold_dataset_path=str(gold_path),
-                evaluation_horizon=evaluation_horizon,
-            )
-            final_result = final_results[0] if final_results else None
-            final_test_metadata["selected_validation_cell_id"] = selected.cell_id
-            if final_result is None or not final_result.success:
-                final_test_metadata["reason"] = (
-                    final_result.error_message if final_result is not None else "Final-test worker returned no result."
-                )
-            else:
-                final_test_metadata.update({
-                    "status": "completed",
-                    "cell_id": final_result.cell_id,
-                    "recall_at_k": final_result.recall_at_k,
-                    "precision_at_k": final_result.precision_at_k,
-                    "mrr": final_result.mrr,
-                    "ndcg": final_result.ndcg,
-                    "latency_p50_ms": final_result.latency_p50_ms,
-                    "latency_p90_ms": final_result.latency_p90_ms,
-                    "latency_p99_ms": final_result.latency_p99_ms,
-                    "total_queries": final_result.total_queries,
-                })
+    selection = agg.best_configuration_by_mean() if final_test_fraction > 0.0 else None
+    final_test_metadata = _run_final_test_protocol(
+        selection=selection,
+        scheduler=scheduler,
+        configured_seeds=seeds,
+        holdout_fraction=final_test_fraction,
+        gold_dataset_path=str(gold_path),
+        evaluation_horizon=evaluation_horizon,
+        ollama_base_url=args.ollama_url or "",
+    )
     run_metadata = {
         "dataset_path": str(gold_path.resolve()),
         "dataset_fingerprint": sha256(gold_path.read_bytes()).hexdigest()[:16],
@@ -1909,7 +1939,13 @@ def _run_single_dataset(
     return Path(csv_path) if csv_path else None
 
 
-def _print_phase_header(phase_num: int, expander, best_embed: str, best_backend: str, best_strategy: str) -> None:
+def _print_phase_header(
+    phase_num: int,
+    expander: StudyExpander,
+    best_embed: str,
+    best_backend: str,
+    best_strategy: str,
+) -> None:
     sep = "─" * 60
     _em = (best_embed or "—").split('/')[-1]
     _eb = (best_backend or "—")[:2]
@@ -1928,16 +1964,16 @@ def _print_phase_header(phase_num: int, expander, best_embed: str, best_backend:
 
 def _get_phase_cells(
     phase_num: int,
-    expander,
+    expander: StudyExpander,
     best_embed: str,
     best_backend: str,
     best_bm25w: float | None,
     best_strategy: str,
-    local_models: list | None = None,
-    ollama_models: list | None = None,
-    api_models: list | None = None,
-    reranker_models: list | None = None,
-):
+    local_models: list[str] | None = None,
+    ollama_models: list[str] | None = None,
+    api_models: list[str] | None = None,
+    reranker_models: list[str] | None = None,
+) -> list[StudyCell]:
     if phase_num == 1:
         return expander.phase_bm25_baseline()
     elif phase_num == 2:
@@ -1970,8 +2006,8 @@ def _get_phase_cells(
 def _response_curve(
     label: str,
     param_name: str,
-    points: list[tuple[float, float]],
-    per_type: dict[str, list[tuple[float, float]]] | None = None,
+    points: Sequence[tuple[float | None, float]],
+    per_type: Mapping[str, Sequence[tuple[float | None, float]]] | None = None,
 ) -> None:
     """Print an ASCII response curve for a parameter sweep.
 
@@ -2005,25 +2041,27 @@ def _response_curve(
     print("          ", end="")
     for i, (pv, _) in enumerate(points):
         if i % 2 == 0:
-            print(f"{pv:<4.4g}", end=" ")
+            print("none" if pv is None else f"{pv:<4.4g}", end=" ")
         else:
             print("     ", end="")
     print()
 
     best_pv, best_mean = max(points, key=lambda x: x[1])
-    print(f"  Best: {param_name}={best_pv}  mean_recall={best_mean:.4f}  (averaged across memory types)")
+    best_label = "none" if best_pv is None else str(best_pv)
+    print(f"  Best: {param_name}={best_label}  mean_recall={best_mean:.4f}  (averaged across memory types)")
 
     # Per-type breakdown at the best param value — shows the real per-type numbers
     if per_type:
         print(f"  Per-type recall at {param_name}={best_pv}:")
         for mem_type, type_points in sorted(per_type.items()):
-            at_best = {round(pv, 4): r for pv, r in type_points}
-            r = at_best.get(round(best_pv, 4))
+            at_best = {None if pv is None else round(pv, 4): r for pv, r in type_points}
+            best_key = None if best_pv is None else round(best_pv, 4)
+            r = at_best.get(best_key)
             if r is not None:
                 print(f"    {mem_type:15s}  recall={r:.4f}")
 
 
-def _best_param_from_results(results: list, param_attr: str) -> float | None:
+def _best_param_from_results(results: list[StudyRunResult], param_attr: str) -> float | None:
     """Return the param value of the single highest-recall successful result."""
     ok = [r for r in results if r.success]
     if not ok:
@@ -2032,7 +2070,9 @@ def _best_param_from_results(results: list, param_attr: str) -> float | None:
     return getattr(best, param_attr, None)
 
 
-def _inject_bm25_candidate_cache(cells: list, gold_path: str, evaluation_horizon: int) -> None:
+def _inject_bm25_candidate_cache(
+    cells: list[StudyCell], gold_path: str, evaluation_horizon: int
+) -> None:
     """Pre-compute BM25 top-100 candidates for all Phase 5 queries.
 
     Phase 5 cells all run BM25 → CrossEncoder two-stage reranking. The BM25
@@ -2074,10 +2114,10 @@ def _inject_bm25_candidate_cache(cells: list, gold_path: str, evaluation_horizon
 
     # Inject into LLMRerankStrategy module-level cache
     try:
-        import benchmark.memory.strategies.llm_rerank_strategy as _lrs
-        if not hasattr(_lrs, "_BM25_CANDIDATE_CACHE"):
-            _lrs._BM25_CANDIDATE_CACHE = {}
         import hashlib as _hl
+
+        import benchmark.memory.strategies.llm_rerank_strategy as _lrs
+
         _corpus_hash = _hl.md5("|".join(sorted(m.id for m in all_mems)).encode()).hexdigest()[:12]
         _lrs._BM25_CANDIDATE_CACHE[_corpus_hash] = _bm25_cache
         print(f"  [phase5-fast] BM25 top-100 pre-computed for {len(_bm25_cache)} queries → cache key {_corpus_hash}")
@@ -2087,11 +2127,11 @@ def _inject_bm25_candidate_cache(cells: list, gold_path: str, evaluation_horizon
 
 def _run_phase3_fast_sweep(
     best_embed: str,
-    gold_path,
+    gold_path: Path,
     memory_types: list[str],
     weights: list[float],
     stage: str,
-) -> list:
+) -> list[StudyRunResult]:
     """Fast Phase 3 sweep: compute BM25+embed results ONCE, vary only RRF weight.
 
     Phase 3 sweeps the hybrid BM25/semantic weight for 40 cells. Every cell uses
@@ -2184,8 +2224,8 @@ def _run_phase3_fast_sweep(
         embed_strat.index(type_mems)
 
         # Build per-query pre-fetched ranked lists (BM25 + embed)
-        bm25_cache: dict[str, list] = {}
-        embed_cache: dict[str, list] = {}
+        bm25_cache: dict[str, list[tuple[str, float]]] = {}
+        embed_cache: dict[str, list[tuple[str, float]]] = {}
         for query in gd.queries:
             uid = query.user_id
             q_text = query.query
@@ -2271,13 +2311,13 @@ def _run_phase3_fast_sweep(
 
 
 def _run_phase3_two_stage(
-    expander,
-    scheduler,
+    expander: StudyExpander,
+    scheduler: StudyScheduler,
     best_embed: str,
     best_backend: str,
-    gold_path,
+    gold_path: Path,
     evaluation_horizon: int,
-) -> list:
+) -> list[StudyRunResult]:
     """Phase 3: broad BM25-weight sweep (0.0…1.0 step 0.1) → fine zoom.
 
     Stage 1: 11-point sweep reveals the full BM25/semantic tradeoff curve.
@@ -2301,16 +2341,16 @@ def _run_phase3_two_stage(
         from collections import defaultdict as _dd
 
         # Build response curve from fast results
-        by_w: dict[float, list[float]] = _dd(list)
-        by_w_per_type: dict[str, dict[float, list[float]]] = _dd(lambda: _dd(list))
+        fast_by_w: dict[float, list[float]] = _dd(list)
+        fast_by_w_per_type: dict[str, dict[float, list[float]]] = _dd(lambda: _dd(list))
         for r in _fast_broad:
             if r.success:
                 w = round(r.bm25_weight, 2)
-                by_w[w].append(r.recall_at_k)
-                by_w_per_type[r.memory_type][w].append(r.recall_at_k)
+                fast_by_w[w].append(r.recall_at_k)
+                fast_by_w_per_type[r.memory_type][w].append(r.recall_at_k)
 
-        broad_curve = sorted([(w, _stat.mean(v)) for w, v in by_w.items()])
-        broad_per_type = {mt: sorted([(w, _stat.mean(v)) for w,v in wm.items()]) for mt, wm in by_w_per_type.items()}
+        broad_curve = sorted([(w, _stat.mean(v)) for w, v in fast_by_w.items()])
+        broad_per_type = {mt: sorted([(w, _stat.mean(v)) for w, v in wm.items()]) for mt, wm in fast_by_w_per_type.items()}
         _response_curve("Phase 3 fast-broad", "bm25_weight", broad_curve, per_type=broad_per_type)
 
         best_broad_w = max(broad_curve, key=lambda x: x[1])[0] if broad_curve else 0.5
@@ -2323,15 +2363,15 @@ def _run_phase3_two_stage(
         _fast_fine = _run_phase3_fast_sweep(best_embed, gold_path, _mem_types, _fine_weights, "fine")
         if _fast_fine:
             all_results.extend(_fast_fine)
-            by_w2: dict[float, list[float]] = _dd(list)
-            by_w2_per_type: dict[str, dict[float, list[float]]] = _dd(lambda: _dd(list))
+            fast_by_w2: dict[float, list[float]] = _dd(list)
+            fast_by_w2_per_type: dict[str, dict[float, list[float]]] = _dd(lambda: _dd(list))
             for r in _fast_fine:
                 if r.success:
                     w = round(r.bm25_weight, 2)
-                    by_w2[w].append(r.recall_at_k)
-                    by_w2_per_type[r.memory_type][w].append(r.recall_at_k)
-            fine_curve = sorted([(w, _stat.mean(v)) for w, v in by_w2.items()])
-            fine_per_type = {mt: sorted([(w, _stat.mean(v)) for w,v in wm.items()]) for mt, wm in by_w2_per_type.items()}
+                    fast_by_w2[w].append(r.recall_at_k)
+                    fast_by_w2_per_type[r.memory_type][w].append(r.recall_at_k)
+            fine_curve = sorted([(w, _stat.mean(v)) for w, v in fast_by_w2.items()])
+            fine_per_type = {mt: sorted([(w, _stat.mean(v)) for w, v in wm.items()]) for mt, wm in fast_by_w2_per_type.items()}
             _response_curve("Phase 3 fast-fine", "bm25_weight", fine_curve, per_type=fine_per_type)
         return all_results
 
@@ -2407,16 +2447,16 @@ def _run_phase3_two_stage(
 
 
 def _run_phase4_two_stage(
-    expander,
-    scheduler,
+    expander: StudyExpander,
+    scheduler: StudyScheduler,
     best_strategy: str,
     best_embed: str,
     best_backend: str,
-    gold_path,
+    gold_path: Path,
     evaluation_horizon: int,
     best_bm25_weight: float | None = None,
     patience: int = 3,
-) -> list:
+) -> list[StudyRunResult]:
     """Phase 4: broad λ sweep (0.0005…0.10, 8 points) → response curve → fine zoom.
 
     Stage 1: 8-point log-scale sweep reveals the full decay landscape.
@@ -2476,8 +2516,8 @@ def _run_phase4_two_stage(
         # No-decay baseline cells carry decay_policy='none' (not in `policies`) —
         # share them into every policy's bucket so each response curve sees the
         # baseline, matching what the sequential path's per-policy runs produce.
-        broad_results_by_policy: dict[str, list] = {p: [] for p in policies}
-        _shared_baseline: list = []
+        broad_results_by_policy: dict[str, list[StudyRunResult]] = {p: [] for p in policies}
+        _shared_baseline: list[StudyRunResult] = []
         for r in all_broad_results:
             if not r.success:
                 continue
@@ -2724,7 +2764,7 @@ def _run_phase4_two_stage(
     return all_results
 
 
-def _run_merge(args) -> None:
+def _run_merge(args: argparse.Namespace) -> None:
     """Merge multiple grid CSVs into one unified report."""
     import glob as _glob
     from datetime import datetime
@@ -2794,7 +2834,7 @@ def _run_merge(args) -> None:
     # Cross-dataset narrative + heatmap — same artefacts the auto-merge path
     # produces; --merge previously skipped them entirely.
     from collections import defaultdict as _dd
-    _by_ds: dict = _dd(list)
+    _by_ds: dict[str, list[StudyRunResult]] = _dd(list)
     for _r in all_results:
         _by_ds[getattr(_r, "dataset_name", "") or "unknown"].append(_r)
     per_dataset_summaries = {
@@ -2829,7 +2869,7 @@ def _run_merge(args) -> None:
         print(f"  [warn] Visualization: {paths['viz_error']}")
 
 
-def _load_dotenv(project_root: str):
+def _load_dotenv(project_root: str) -> None:
     """Load .env file if present — no external dependency required."""
     env_path = Path(project_root) / ".env"
     if not env_path.exists():

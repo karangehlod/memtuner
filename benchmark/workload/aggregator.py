@@ -14,6 +14,7 @@ import heapq
 import json
 import statistics
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from typing import Any
 class MatrixAggregator:
     """Aggregates results from a matrix benchmark run."""
 
-    def __init__(self, results: list):
+    def __init__(self, results: list[Any]):
         """Args:
         results: List of MatrixRunResult objects.
         """
@@ -54,7 +55,7 @@ class MatrixAggregator:
             return None
         return max(self._successful, key=lambda r: r.recall_at_k)
 
-    def rank_by_memory_type(self) -> list[dict]:
+    def rank_by_memory_type(self) -> list[dict[str, Any]]:
         """Average composite score per memory type, ranked best→worst."""
         by_type: dict[str, list[float]] = defaultdict(list)
         by_type_recall: dict[str, list[float]] = defaultdict(list)
@@ -80,7 +81,7 @@ class MatrixAggregator:
 
         return sorted(rows, key=lambda x: x["avg_composite"], reverse=True)
 
-    def rank_by_retrieval_strategy(self) -> list[dict]:
+    def rank_by_retrieval_strategy(self) -> list[dict[str, Any]]:
         """Average composite score per retrieval strategy, ranked best→worst."""
         by_strat: dict[str, list[float]] = defaultdict(list)
         by_strat_recall: dict[str, list[float]] = defaultdict(list)
@@ -145,7 +146,7 @@ class MatrixAggregator:
 
         return sorted(rows, key=lambda x: x["avg_composite"], reverse=True)
 
-    def rank_by_decay_policy(self) -> list[dict]:
+    def rank_by_decay_policy(self) -> list[dict[str, Any]]:
         """Average composite score per decay policy, ranked best→worst.
 
         Only considers Phase 4 cells (decay sweep). Excluding Phase 1 baseline
@@ -185,7 +186,9 @@ class MatrixAggregator:
 
         return sorted(rows, key=lambda x: x["avg_composite"], reverse=True)
 
-    def lambda_sweep_for(self, memory_type: str, strategy: str, policy: str) -> list[dict]:
+    def lambda_sweep_for(
+        self, memory_type: str, strategy: str, policy: str
+    ) -> list[dict[str, Any]]:
         """Show how composite score changes as lambda increases for a fixed combination."""
         matching = [
             r
@@ -206,12 +209,12 @@ class MatrixAggregator:
             )
         return rows
 
-    def top_n(self, n: int = 10) -> list[dict]:
+    def top_n(self, n: int = 10) -> list[dict[str, Any]]:
         """Top N cells by composite score — O(N log n) heap instead of O(N log N) sort."""
         top = heapq.nlargest(n, self._successful, key=lambda r: r.composite_score())
         return [r.to_dict() for r in top]
 
-    def build_grid_table(self) -> list[dict]:
+    def build_grid_table(self) -> list[dict[str, Any]]:
         """Build a flat table of all cells suitable for CSV export.
 
         Column order is intentional: configuration dimensions first, then
@@ -223,7 +226,7 @@ class MatrixAggregator:
         """
         return list(self.iter_grid_rows())
 
-    def iter_grid_rows(self):
+    def iter_grid_rows(self) -> Iterator[dict[str, Any]]:
         """Generator version of build_grid_table() — O(1) peak memory regardless of N cells."""
         import os as _os
         top_k = int(_os.environ.get("BENCHMARK_RECALL_K", "10"))
@@ -249,7 +252,10 @@ class MatrixAggregator:
                 "decay_policy": r.decay_policy,
                 "lambda": r.lambda_value,
                 "pruning_threshold": r.pruning_threshold,
+                "ranking_alpha": getattr(r, "ranking_alpha", 0.0),
                 "archival_floor": getattr(r, "archival_floor", 0.65),
+                "archival_day_threshold": getattr(r, "archival_day_threshold", 90),
+                "tiered_working_days": getattr(r, "tiered_working_days", 7),
                 "top_k": getattr(r, "top_k", top_k),
                 "workload_profile": r.workload_profile,
                 "seed": r.seed,
@@ -261,6 +267,7 @@ class MatrixAggregator:
                 "precision_at_1": round(r.precision_at_1, 4),
                 "contamination_rate": round(r.contamination_rate, 4),
                 "temporal_accuracy": round(r.temporal_accuracy, 4),
+                "temporal_query_count": r.temporal_query_count,
                 "composite_score": round(r.composite_score(), 4),
                 "total_queries": r.total_queries,
                 "correct_recalls": r.correct_recalls,
@@ -292,7 +299,7 @@ class MatrixAggregator:
             }
             yield row
 
-    def summary(self) -> dict:
+    def summary(self) -> dict[str, Any]:
         """High-level summary of the full matrix run."""
         best = self.best_overall()
         return {

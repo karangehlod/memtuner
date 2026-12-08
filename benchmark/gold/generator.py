@@ -127,7 +127,9 @@ class GoldGenerator:
         base = template.format(user=user, tool=tool, feature=feature)
         return f"{base} (day {day}, turn {eidx})"
 
-    def _generate_queries(self, users: list[str], events: list) -> list[GoldQuery]:
+    def _generate_queries(
+        self, users: list[str], events: list[GoldDayEvents]
+    ) -> list[GoldQuery]:
         """Generate one query per user using only memory IDs that belong to that user.
 
         BUG-001 FIX: Previously this hardcoded M-{last_day}-000{0,1,2} for every
@@ -210,7 +212,7 @@ import click
 @click.option("--validate", is_flag=True, help="Validate output against schema")
 def generate_gold(
     seed: int, users: int, days: int, events_per_day: int, out: str, dry_run: bool, validate: bool
-):
+) -> None:
     from benchmark.time.simulated_clock import SimulatedClock
 
     clock = SimulatedClock()

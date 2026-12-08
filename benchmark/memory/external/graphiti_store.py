@@ -107,12 +107,21 @@ class GraphitiStore(MemoryWriter, MemoryReader):
         OpenAIGenericClient + OpenAIEmbedder pointed at Ollama, and an
         embedded FalkorDB-Lite graph driver (no server).
         """
+        from importlib import import_module
+
         try:
-            from graphiti_core import Graphiti
-            from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
-            from graphiti_core.llm_client.config import LLMConfig
-            from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
-        except ImportError as exc:  # pragma: no cover - environment-dependent
+            graphiti_module: Any = import_module("graphiti_core")
+            Graphiti = graphiti_module.Graphiti
+            embedder_module: Any = import_module("graphiti_core.embedder.openai")
+            OpenAIEmbedder = embedder_module.OpenAIEmbedder
+            OpenAIEmbedderConfig = embedder_module.OpenAIEmbedderConfig
+            llm_config_module: Any = import_module("graphiti_core.llm_client.config")
+            LLMConfig = llm_config_module.LLMConfig
+            llm_client_module: Any = import_module(
+                "graphiti_core.llm_client.openai_generic_client"
+            )
+            OpenAIGenericClient = llm_client_module.OpenAIGenericClient
+        except (ImportError, AttributeError) as exc:  # pragma: no cover - environment-dependent
             raise RuntimeError(
                 "GraphitiStore requires graphiti-core: "
                 'pip install "graphiti-core[falkordblite]"  (Python 3.12+, embedded '
@@ -143,21 +152,27 @@ class GraphitiStore(MemoryWriter, MemoryReader):
         return client
 
     @staticmethod
-    def _build_driver(cfg: dict) -> Any:
+    def _build_driver(cfg: dict[str, Any]) -> Any:
+        from importlib import import_module
+
         backend = cfg.get("graph_backend", "falkordblite")
         if backend == "falkordblite":
-            from graphiti_core.driver.falkordb_driver import FalkorDriver
-            from redislite.async_falkordb_client import AsyncFalkorDB
+            falkordb_module: Any = import_module("graphiti_core.driver.falkordb_driver")
+            FalkorDriver = falkordb_module.FalkorDriver
+            redislite_module: Any = import_module("redislite.async_falkordb_client")
+            AsyncFalkorDB = redislite_module.AsyncFalkorDB
             db_path = cfg.get("falkordblite_path", "/tmp/memtuner_arena_graphiti.db")
             return FalkorDriver(falkor_db=AsyncFalkorDB(dbfilename=db_path))
         if backend == "falkordb":
-            from graphiti_core.driver.falkordb_driver import FalkorDriver
+            falkordb_module = import_module("graphiti_core.driver.falkordb_driver")
+            FalkorDriver = falkordb_module.FalkorDriver
             return FalkorDriver(
                 host=cfg.get("falkordb_host", "localhost"),
                 port=int(cfg.get("falkordb_port", 6379)),
             )
         if backend == "neo4j":
-            from graphiti_core.driver.neo4j_driver import Neo4jDriver
+            neo4j_module: Any = import_module("graphiti_core.driver.neo4j_driver")
+            Neo4jDriver = neo4j_module.Neo4jDriver
             return Neo4jDriver(
                 uri=cfg.get("neo4j_uri", "bolt://localhost:7687"),
                 user=cfg.get("neo4j_user", "neo4j"),
@@ -166,7 +181,7 @@ class GraphitiStore(MemoryWriter, MemoryReader):
         raise ValueError(f"unknown graphiti graph_backend: {backend}")
 
     @staticmethod
-    def _load_arena_config() -> dict:
+    def _load_arena_config() -> dict[str, Any]:
         from pathlib import Path
         path = Path(__file__).resolve().parents[3] / "configs" / "arena" / "graphiti.yaml"
         if not path.exists():
@@ -290,7 +305,12 @@ class GraphitiStore(MemoryWriter, MemoryReader):
         if clear_groups is not None:
             self._run(clear_groups(sorted(self._group_ids)))
         else:
-            from graphiti_core.utils.maintenance.graph_data_operations import clear_data
+            from importlib import import_module
+
+            graph_data_operations: Any = import_module(
+                "graphiti_core.utils.maintenance.graph_data_operations"
+            )
+            clear_data = graph_data_operations.clear_data
             self._run(clear_data(self._client.driver, group_ids=sorted(self._group_ids)))
         self._group_ids.clear()
         self._written_event_ids.clear()

@@ -6,6 +6,7 @@ using the MemoryModuleRegistry.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from benchmark.config.schema import BenchmarkConfig, ModulePolicyConfig, RetrievalConfig
@@ -41,8 +42,8 @@ class ConfigResolver:
         config: BenchmarkConfig,
         retrieval_strategy: object | None = None,
         allow_strategy_fallback: bool = False,
-        strategy_factory: object | None = None,
-    ) -> dict[str, any]:
+        strategy_factory: Callable[[], Any] | None = None,
+    ) -> dict[str, Any]:
         """Resolve all enabled memory modules from config.
 
         Args:
@@ -65,7 +66,7 @@ class ConfigResolver:
         from benchmark.observability.logger import get_logger
         logger = get_logger(__name__)
 
-        resolved: dict[str, any] = {}
+        resolved: dict[str, Any] = {}
         all_enabled = config.memory.enabled.short_term + config.memory.enabled.long_term
 
         logger.info(f"[TRACE] Resolving memory modules: allow_strategy_fallback={allow_strategy_fallback}")
@@ -193,7 +194,7 @@ class ConfigResolver:
             return kwargs
 
         if strategy_name == "embeddings":
-            kwargs: dict[str, Any] = {}
+            kwargs = {}
             embeddings_config = retrieval_config.embeddings
             if embeddings_config.model_name:
                 kwargs["model_name"] = embeddings_config.model_name
@@ -205,7 +206,7 @@ class ConfigResolver:
 
         if strategy_name == "api_embeddings":
             api_config = retrieval_config.api_embeddings
-            kwargs: dict[str, Any] = {}
+            kwargs = {}
             if api_config.model_name:
                 kwargs["model_name"] = api_config.model_name
             if api_config.base_url:
@@ -221,7 +222,7 @@ class ConfigResolver:
             # so Phase 2 embedding sweeps produce distinct results per model, not always
             # the env-var default.
             embeddings_config = retrieval_config.embeddings
-            kwargs: dict[str, Any] = {}
+            kwargs = {}
             if embeddings_config.model_name:
                 kwargs["model_name"] = embeddings_config.model_name
             return kwargs

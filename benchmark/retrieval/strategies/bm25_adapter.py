@@ -1,7 +1,9 @@
 """Adapter for BM25 - probabilistic sparse retrieval."""
 
+import importlib
 import time
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, Protocol, cast
 
 from benchmark.retrieval.metrics_utils import compute_metric_summary
 from benchmark.retrieval.strategies.base import (
@@ -9,6 +11,18 @@ from benchmark.retrieval.strategies.base import (
     RetrievalStrategy,
     RetrievalStrategyRegistry,
 )
+
+
+class _BM25Index(Protocol):
+    def get_scores(self, query: list[str]) -> Iterable[float]: ...
+
+
+class _BM25OkapiFactory(Protocol):
+    def __call__(self, corpus: list[list[str]]) -> _BM25Index: ...
+
+
+class _RankBM25Module(Protocol):
+    BM25Okapi: _BM25OkapiFactory
 
 
 class BM25Adapter(RetrievalStrategy):
@@ -21,10 +35,13 @@ class BM25Adapter(RetrievalStrategy):
     name = "bm25"
     _MAX_STORED_RESULTS = 10000  # Prevent unbounded memory growth
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.documents: dict[str, str] = {}
         self.query_times: list[float] = []
-        self.search_results: list[tuple[str, float]] = []
+        self.search_results: list[dict[str, Any]] = []
+        self.bm25: _BM25Index | None = None
+        self.doc_ids: list[str] = []
+        self.use_rank_bm25 = False
         self.config: dict[str, Any] = {}
         self.num_queries = 0
         self.errors = 0
@@ -45,13 +62,15 @@ class BM25Adapter(RetrievalStrategy):
             self.start_time = start
 
             # Try to import rank_bm25, fallback to simple implementation
+            bm25_factory: _BM25OkapiFactory | None = None
             try:
-                from rank_bm25 import BM25Okapi
-
-                self.use_rank_bm25 = True
-                self.bm25 = None
-            except ImportError:
-                self.use_rank_bm25 = False
+                rank_bm25_module = cast(
+                    "_RankBM25Module", importlib.import_module("rank_bm25")
+                )
+                bm25_factory = rank_bm25_module.BM25Okapi
+            except (ImportError, AttributeError):
+                pass
+            self.use_rank_bm25 = bm25_factory is not None
 
             # Store documents
             self.documents = {}
@@ -67,10 +86,8 @@ class BM25Adapter(RetrievalStrategy):
                 tokenized_corpus.append(tokens)
 
             # Initialize BM25 if available
-            if self.use_rank_bm25 and tokenized_corpus:
-                from rank_bm25 import BM25Okapi
-
-                self.bm25 = BM25Okapi(tokenized_corpus)
+            if bm25_factory is not None and tokenized_corpus:
+                self.bm25 = bm25_factory(tokenized_corpus)
                 self.doc_ids = [d.get("id", "") for d in documents]
 
             self.build_time = time.time() - start

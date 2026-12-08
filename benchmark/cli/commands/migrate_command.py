@@ -6,12 +6,29 @@ strips them, applies correct nesting, and writes a valid strict config.
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
+from typing import Any, Protocol, TextIO, cast
 
 import click
-import yaml
 
 from benchmark.observability.logger import get_logger
+
+
+class _YamlModule(Protocol):
+    def safe_load(self, stream: TextIO) -> Any: ...
+
+    def dump(
+        self,
+        data: Any,
+        stream: TextIO,
+        *,
+        default_flow_style: bool,
+        sort_keys: bool,
+    ) -> Any: ...
+
+
+yaml = cast("_YamlModule", importlib.import_module("yaml"))
 
 logger = get_logger(__name__)
 
@@ -114,7 +131,9 @@ def migrate_config(input_path: str, output_path: str, dry_run: bool) -> None:
     click.echo(f"\n✅ Migrated config written to {dest}")
 
 
-def _migrate_config_dict(raw: dict, changes: list[str]) -> dict:
+def _migrate_config_dict(
+    raw: dict[str, Any], changes: list[str]
+) -> dict[str, Any]:
     """Apply migration rules to a raw config dictionary.
 
     Args:
@@ -124,7 +143,7 @@ def _migrate_config_dict(raw: dict, changes: list[str]) -> dict:
     Returns:
         A migrated dictionary compatible with the strict schema.
     """
-    migrated: dict = {}
+    migrated: dict[str, Any] = {}
 
     # --- Migrate memory section ---
     if "memory" in raw:
@@ -135,7 +154,7 @@ def _migrate_config_dict(raw: dict, changes: list[str]) -> dict:
                 migrated["memory"] = {"enabled": memory_raw["enabled"]}
             else:
                 # Legacy flat nesting: memory.short_term / memory.long_term
-                enabled: dict = {}
+                enabled: dict[str, Any] = {}
                 if "short_term" in memory_raw:
                     enabled["short_term"] = memory_raw["short_term"]
                     changes.append("Moved memory.short_term → memory.enabled.short_term")
@@ -155,7 +174,7 @@ def _migrate_config_dict(raw: dict, changes: list[str]) -> dict:
     if "benchmark" in raw:
         bench_raw = raw["benchmark"]
         if isinstance(bench_raw, dict):
-            bench_clean: dict = {}
+            bench_clean: dict[str, Any] = {}
             for key, value in bench_raw.items():
                 if key in _LEGACY_BENCHMARK_FIELDS:
                     changes.append(f"Removed benchmark.{key} (not in strict schema)")
@@ -168,7 +187,7 @@ def _migrate_config_dict(raw: dict, changes: list[str]) -> dict:
     if "observability" in raw:
         obs_raw = raw["observability"]
         if isinstance(obs_raw, dict):
-            obs_clean: dict = {}
+            obs_clean: dict[str, Any] = {}
             for key, value in obs_raw.items():
                 if key in _LEGACY_OBSERVABILITY_FIELDS:
                     changes.append(f"Removed observability.{key} (not in strict schema)")

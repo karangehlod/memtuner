@@ -252,6 +252,28 @@ class TestLongMemEvalAdapter:
             assert len(dataset.queries) > 0
             assert len(dataset.events) > 0
 
+    def test_longmemeval_skips_sessions_with_non_string_text(self) -> None:
+        longmemeval_data = [
+            {
+                "question_id": "q1",
+                "question": "What was discussed?",
+                "question_date": "2024-01-01",
+                "haystack_sessions": [{"text": None}, "Context"],
+                "haystack_session_ids": ["s1", "s2"],
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "test.json"
+            with open(path, "w") as f:
+                json.dump(longmemeval_data, f)
+
+            dataset = LongMemEvalAdapter().load(path)
+
+        memories = [memory for day in dataset.events for memory in day.memory_events]
+        assert [memory.content for memory in memories] == ["Context"]
+        assert len(dataset.queries) == 1
+
     def test_longmemeval_validation(self) -> None:
         """LongMemEval dataset passes validation."""
         longmemeval_data = [

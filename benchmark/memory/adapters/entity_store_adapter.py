@@ -20,7 +20,7 @@ class EntityStoreAdapter(MemoryAdapter):
 
     name = "entity_store"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.entities: dict[str, dict[str, Any]] = {}
         self.relationships: dict[str, list[tuple[str, str]]] = {}
         self._per_query_results: list[list[dict[str, Any]]] = []

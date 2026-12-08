@@ -19,7 +19,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
 
     name = "preference_store"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.user_preferences: dict[str, dict[str, float]] = {}
         self.preference_history: dict[str, list[dict[str, Any]]] = {}
         self.predictions: list[dict[str, Any]] = []

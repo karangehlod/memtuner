@@ -17,13 +17,24 @@ import contextlib
 import hashlib
 import os
 from collections import deque
+from typing import TYPE_CHECKING, Protocol, TypedDict, cast
 
 import numpy as np
 
-try:
+if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
-except ImportError:
-    SentenceTransformer = None
+else:
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        SentenceTransformer = None
+
+
+class _SentenceTransformerKwargs(TypedDict, total=False):
+    device: str
+    cache_folder: str
+    trust_remote_code: bool
+
 
 from benchmark.resources.hw_probe import (
     CPU_CORES as _CPU_CORES,
@@ -59,7 +70,7 @@ except ImportError:
 # Model singleton cache — avoids reloading 90-450 MB weights for every cell.
 # Key: "<model_name>:<device>" so different devices stay separate.
 # Max 2 models resident at once — evicts the oldest when full to free VRAM.
-_MODEL_CACHE: dict[str, SentenceTransformer] = {}
+_MODEL_CACHE: dict[str, SentenceTransformer | _MLXEmbedder] = {}
 _MODEL_CACHE_ORDER: deque[str] = deque()  # insertion-order LRU tracking; popleft() is O(1)
 _MODEL_CACHE_MAX = 2                       # keep at most 2 models in VRAM at once
 
@@ -70,9 +81,10 @@ def _evict_model_cache_if_needed() -> None:
         oldest_key = _MODEL_CACHE_ORDER.popleft()
         evicted = _MODEL_CACHE.pop(oldest_key, None)
         if evicted is not None:
-            # Move weights off GPU before deleting so VRAM is freed immediately
-            with contextlib.suppress(Exception):
-                evicted.to("cpu")
+            if not isinstance(evicted, _MLXEmbedder):
+                # Move weights off GPU before deleting so VRAM is freed immediately.
+                with contextlib.suppress(Exception):
+                    evicted.to("cpu")
             del evicted
             with contextlib.suppress(Exception):
                 if _CUDA_AVAILABLE:
@@ -84,8 +96,15 @@ def _evict_model_cache_if_needed() -> None:
 # per query. Below this size the numpy dot-product is faster (no index build overhead).
 _ANN_THRESHOLD = 10_000  # docs; brute-force is fine below this
 
+
+class _FaissIndex(Protocol):
+    def add(self, vectors: np.ndarray) -> None: ...
+
+    def search(self, vectors: np.ndarray, top_k: int) -> tuple[np.ndarray, np.ndarray]: ...
+
+
 try:
-    import faiss as _faiss_mod  # type: ignore[import-untyped]
+    import faiss as _faiss_mod  # type: ignore[import-not-found]
     _FAISS_AVAILABLE = True
 except ImportError:
     _faiss_mod = None
@@ -99,7 +118,7 @@ _QUERY_EMB_CACHE: dict[str, np.ndarray] = {}
 
 # Index cache — stores the encoded matrix so identical corpus+model combos skip .encode()
 # Key: "model_name:device:corpus_hash"  Value: (matrix, ids, norms, faiss_index_or_None)
-_INDEX_CACHE: dict[str, tuple[np.ndarray, list[str], np.ndarray, object]] = {}
+_INDEX_CACHE: dict[str, tuple[np.ndarray, list[str], np.ndarray, _FaissIndex | None]] = {}
 _INDEX_CACHE_ORDER: deque[str] = deque()  # popleft() is O(1) vs list.pop(0) O(N)
 _INDEX_CACHE_MAX = 16  # 16 × ~17MB bge-base matrices ≈ 272MB; well within 64GB RAM
 
@@ -193,7 +212,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
                             "sentence-transformers not installed. "
                             "Install: pip install \"sentence-transformers>=5.6.0\""
                         )
-                    init_kwargs: dict = {"device": _EMBEDDING_DEVICE}
+                    init_kwargs: _SentenceTransformerKwargs = {"device": _EMBEDDING_DEVICE}
                     if cache_dir:
                         init_kwargs["cache_folder"] = cache_dir
                     if resolved_model in _TRUST_REMOTE_CODE_MODELS:
@@ -218,7 +237,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
                             "sentence-transformers not installed. "
                             "Install: pip install \"sentence-transformers>=5.6.0\""
                         ) from e
-                    init_kwargs = {"device": _EMBEDDING_DEVICE}
+                    init_kwargs = _SentenceTransformerKwargs(device=_EMBEDDING_DEVICE)
                     if cache_dir:
                         init_kwargs["cache_folder"] = cache_dir
                     if resolved_model in _TRUST_REMOTE_CODE_MODELS:
@@ -260,7 +279,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
         self._embedding_matrix: np.ndarray | None = None
         self._embedding_ids: list[str] = []
         self._norms: np.ndarray | None = None
-        self._faiss_index: object | None = None  # faiss.IndexFlatIP when corpus >= _ANN_THRESHOLD
+        self._faiss_index: _FaissIndex | None = None
 
         # OPTIMIZATION: Query embedding cache (20-30% speedup if queries repeat)
         self._query_embedding_cache: dict[str, np.ndarray] = {}
@@ -442,9 +461,12 @@ class EmbeddingsStrategy(RetrievalStrategy):
         if _FAISS_AVAILABLE and _faiss_mod is not None and len(ids) >= _ANN_THRESHOLD:
             try:
                 _dims = self._embedding_matrix.shape[1]
-                _fidx = _faiss_mod.IndexFlatIP(_dims)  # exact cosine (vectors are normalized)
+                _fidx = cast(
+                    "_FaissIndex",
+                    _faiss_mod.IndexFlatIP(_dims),  # exact cosine (vectors are normalized)
+                )
                 _mat_c = np.ascontiguousarray(self._embedding_matrix, dtype=np.float32)
-                _fidx.add(_mat_c)  # type: ignore[attr-defined]
+                _fidx.add(_mat_c)
                 self._faiss_index = _fidx
                 import logging as _lg
                 _lg.getLogger(__name__).debug(
@@ -514,7 +536,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
         # ─────────────────────────────────────────────────────────────────────
         if self._faiss_index is not None and not user_id:
             _q = query_vec.reshape(1, -1)
-            _scores, _idx = self._faiss_index.search(_q, min(top_k, len(self._embedding_ids)))  # type: ignore[union-attr]
+            _scores, _idx = self._faiss_index.search(_q, min(top_k, len(self._embedding_ids)))
             return [
                 (self._embedding_ids[int(i)], float(s))
                 for s, i in zip(_scores[0], _idx[0])
@@ -571,7 +593,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
         self._query_embedding_cache.clear()
         self._user_mask_cache.clear()
 
-    def encode_batch(self, texts: list[str]) -> list[np.ndarray]:
+    def encode_batch(self, texts: list[str]) -> np.ndarray | list[np.ndarray]:
         """Batch encode multiple texts at once.
 
         OPTIMIZATION (Phase 2): Process multiple queries in one pass
@@ -636,7 +658,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
             query_matrix = np.ascontiguousarray(
                 [np.array(qe, dtype=np.float32) for qe in query_embeddings], dtype=np.float32
             )
-            scores_batch, idx_batch = self._faiss_index.search(  # type: ignore[union-attr]
+            scores_batch, idx_batch = self._faiss_index.search(
                 query_matrix, min(top_k, len(self._embedding_ids))
             )
             for scores_row, idx_row in zip(scores_batch, idx_batch):

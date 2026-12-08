@@ -28,7 +28,7 @@ composite = gate(R@10 ≥ 0.01) × (0.4·R@10 + 0.25·P@10 + 0.2·MRR + 0.15·TA
 ```
 
 - `gate` zeroes the score when Recall@10 < 0.01 (an empty store must not win on temporal accuracy alone).
-- `Σw_active` is the renormalization divisor: **0.85** when the dataset has no temporal signal (TA = 0, the temporal weight drops out), **1.00** otherwise. This keeps composites comparable between temporal and non-temporal datasets. Stacked breakdown charts renormalize each segment by the same divisor, so segments always sum to the total shown.
+- `Σw_active` is **0.85** when `temporal_query_count` is zero and **1.00** when temporal queries were evaluated. Thus, evaluated `TA = 0` still uses the temporal weight. Older rows without applicability metadata retain the legacy inference from `TA > 0`. Stacked breakdown charts renormalize each segment by the same divisor, so segments always sum to the total shown.
 
 **Saturated datasets.** A dataset where most configs reach near-perfect recall (≥ 50 % of cells at R@10 ≥ 0.99) cannot discriminate between configurations. Such datasets:
 - get **no per-dataset charts at all** — the generator logs `[skip] <dataset>: saturated dataset` and deletes any stale copies, so their meaningless numbers can never be screenshotted out of context,

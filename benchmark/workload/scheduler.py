@@ -26,12 +26,17 @@ import os
 import sys
 import traceback
 import uuid
+from collections.abc import Callable, Mapping
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from benchmark.workload.matrix import MatrixCell
 
 
-def _load_composite_weights() -> dict:
+def _load_composite_weights() -> dict[str, float]:
     """Load composite score weights from configs/benchmark_config.yaml + env overrides.
 
     Falls back to hardcoded defaults if the config file is absent (e.g. in test environments).
@@ -78,6 +83,7 @@ class MatrixRunResult:
     contamination_rate: float = 0.0
     precision_at_k: float = 0.0
     temporal_accuracy: float = 0.0
+    temporal_query_count: int | None = None
     module_accuracy: float = 0.0
     mrr: float = 0.0
     ndcg: float = 0.0
@@ -117,7 +123,7 @@ class MatrixRunResult:
     resolved_retriever_class: str = ""
 
     @staticmethod
-    def from_csv_row(row: dict) -> MatrixRunResult:
+    def from_csv_row(row: Mapping[str, str]) -> MatrixRunResult:
         """Reconstruct a MatrixRunResult from a grid CSV row dict."""
         return MatrixRunResult(
             cell_id=row.get("cell_id", ""),
@@ -133,6 +139,11 @@ class MatrixRunResult:
             contamination_rate=float(row.get("contamination_rate", 0.0)),
             precision_at_k=float(row.get("precision_at_k", 0.0)),
             temporal_accuracy=float(row.get("temporal_accuracy", 0.0)),
+            temporal_query_count=(
+                int(float(row["temporal_query_count"]))
+                if str(row.get("temporal_query_count", "")).strip() not in ("", "None", "none")
+                else None
+            ),
             mrr=float(row.get("mrr", 0.0)),
             ndcg=float(row.get("ndcg", 0.0)),
             precision_at_1=float(row.get("precision_at_1", 0.0)),
@@ -171,16 +182,24 @@ class MatrixRunResult:
     # Stored as a regular field so the () call syntax is preserved across all call sites.
     _composite_cache: float | None = None
 
+    @property
+    def has_temporal_applicability(self) -> bool:
+        """Whether this result includes an evaluated temporal query."""
+        return (
+            self.temporal_query_count > 0
+            if self.temporal_query_count is not None
+            else self.temporal_accuracy > 0.0
+        )
+
     def composite_score(self) -> float:
         """Weighted composite score for ranking using COMPOSITE_WEIGHTS.
 
         composite = recall_gate × (w_R × Recall@K + w_P × Precision@K
                                   + w_M × MRR + w_T × TemporalAccuracy) / active_weight_sum
 
-        For datasets without temporal signal, temporal_accuracy = 0.0 and the
-        temporal weight is dropped from the denominator so the composite remains
-        in [0, 1] rather than being capped at 0.85. This makes scores comparable
-        across temporal and non-temporal datasets.
+        For results without temporal-applicable queries, the temporal weight is
+        dropped from the denominator. Older rows without applicability metadata
+        retain the legacy temporal_accuracy > 0 inference.
 
         Recall gate: if Recall@K < 0.01 → returns 0.0 to prevent an empty
         store with perfect temporal accuracy from outranking a working system.
@@ -200,11 +219,7 @@ class MatrixRunResult:
                 + w["mrr"]       * self.mrr
                 + w["temporal"]  * self.temporal_accuracy
             )
-            # Renormalize: when temporal_accuracy = 0.0, the temporal weight
-            # contributes nothing. Dividing by the sum of non-temporal weights
-            # keeps the composite in [0, 1] so a perfect non-temporal system
-            # scores 1.0, not 0.85.
-            temporal_contributes = self.temporal_accuracy > 0.0
+            temporal_contributes = self.has_temporal_applicability
             active_weight_sum = (
                 w["recall"] + w["precision"] + w["mrr"]
                 + (w["temporal"] if temporal_contributes else 0.0)
@@ -212,7 +227,7 @@ class MatrixRunResult:
             self._composite_cache = raw / active_weight_sum if active_weight_sum > 0 else 0.0
         return self._composite_cache
 
-    def composite_score_weighted(self, weights: dict) -> float:
+    def composite_score_weighted(self, weights: Mapping[str, float]) -> float:
         """Composite score with caller-supplied weights for sensitivity analysis.
 
         Args:
@@ -233,7 +248,7 @@ class MatrixRunResult:
             + weights.get("temporal",  0.0) * self.temporal_accuracy
         )
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "cell_id": self.cell_id,
             "run_id": self.run_id,
@@ -244,11 +259,13 @@ class MatrixRunResult:
             "pruning_threshold": self.pruning_threshold,
             "workload_profile": self.workload_profile,
             "seed": self.seed,
+            "temporal_query_count": self.temporal_query_count,
             "metrics": {
                 "recall_at_k": round(self.recall_at_k, 4),
                 "precision_at_k": round(self.precision_at_k, 4),
                 "contamination_rate": round(self.contamination_rate, 4),
                 "temporal_accuracy": round(self.temporal_accuracy, 4),
+                "temporal_query_count": self.temporal_query_count,
                 "mrr": round(self.mrr, 4),
                 "ndcg": round(self.ndcg, 4),
                 "precision_at_1": round(self.precision_at_1, 4),
@@ -287,11 +304,11 @@ class MatrixRunResult:
 
 
 def _run_cell_worker(
-    cell_dict: dict,
+    cell_dict: Mapping[str, Any],
     gold_dataset_path: str,
     output_dir: str,
     evaluation_horizon: int,
-) -> dict:
+) -> dict[str, Any]:
     """Worker function executed in a subprocess.
 
     Delegates all composition to BenchmarkComposer — the same path used by
@@ -356,7 +373,7 @@ def _run_cell_worker(
         platform=sys.platform,
     )
 
-    normalization_meta: dict = {"applied": False}
+    normalization_meta: dict[str, Any] = {"applied": False}
 
     try:
         config_dict = cell.to_config_dict(evaluation_horizon)
@@ -455,14 +472,14 @@ class MatrixScheduler:
         self._output_dir = Path(output_dir)
         self._output_dir.mkdir(parents=True, exist_ok=True)
         # Populated after run() by the first successful cell's normalization info.
-        self.normalization_meta: dict = {"applied": False}
+        self.normalization_meta: dict[str, Any] = {"applied": False}
 
     def run(
         self,
-        cells: list,
+        cells: list[MatrixCell],
         gold_dataset_path: str,
         evaluation_horizon: int,
-        progress_callback=None,
+        progress_callback: Callable[[int, int, MatrixRunResult], None] | None = None,
     ) -> list[MatrixRunResult]:
         """Execute all cells in parallel.
 
@@ -562,11 +579,11 @@ class MatrixScheduler:
         return results
 
     @staticmethod
-    def _dict_to_result(d: dict) -> MatrixRunResult:
+    def _dict_to_result(d: Mapping[str, Any]) -> MatrixRunResult:
         """Reconstruct MatrixRunResult from dict returned by worker."""
-        def _precision_or_warn(metrics: dict, cell_id: str) -> float:
+        def _precision_or_warn(metrics: Mapping[str, Any], cell_id: str) -> float:
             if "precision_at_k" in metrics:
-                return metrics["precision_at_k"]
+                return float(metrics["precision_at_k"])
             print(f"  [warn] cell {cell_id}: worker reported no precision_at_k — "
                   f"recording 0.0 (was previously fabricated as 1 − contamination)",
                   file=sys.stderr)
@@ -594,6 +611,7 @@ class MatrixScheduler:
             # reported as Precision@K. A missing metric must be visibly missing.
             precision_at_k=_precision_or_warn(m, d.get("cell_id", "")),
             temporal_accuracy=m.get("temporal_accuracy", 0.0),
+            temporal_query_count=m.get("temporal_query_count"),
             module_accuracy=m.get("module_accuracy", 1.0),
             mrr=m.get("mrr", 0.0),
             ndcg=m.get("ndcg", 0.0),

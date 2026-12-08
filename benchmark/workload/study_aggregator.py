@@ -52,18 +52,101 @@ import json
 import math
 import statistics
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from benchmark.workload.aggregator import MatrixAggregator
 
+if TYPE_CHECKING:
+    from benchmark.workload.study_scheduler import StudyRunResult
+
+
+@dataclass(frozen=True)
+class ConfigurationSelection:
+    """Best successful configuration and its seed-averaged validation evidence."""
+
+    result: Any
+    mean_composite_score: float
+    validation_runs: int
+    validation_seeds: tuple[int, ...]
+    validation_cell_ids: tuple[str, ...]
+
+
+def aggregate_final_test_results(
+    results: list[StudyRunResult], configured_seeds: list[int]
+) -> dict[str, Any]:
+    """Summarize all final-test seeds without hiding failed or missing runs."""
+    if not configured_seeds:
+        raise ValueError("At least one configured seed is required for final-test aggregation.")
+
+    successful = [result for result in results if result.success]
+    failed = [result for result in results if not result.success]
+    returned_seeds = {result.seed for result in results}
+    failed_runs = [
+        {
+            "cell_id": result.cell_id,
+            "seed": result.seed,
+            "error": result.error_message or "Final-test worker failed without an error message.",
+        }
+        for result in failed
+    ]
+    failed_runs.extend(
+        {"cell_id": "", "seed": seed, "error": "Final-test worker returned no result."}
+        for seed in configured_seeds
+        if seed not in returned_seeds
+    )
+    status = (
+        "failed"
+        if not successful
+        else "completed"
+        if len(successful) == len(configured_seeds) and not failed_runs
+        else "partial"
+    )
+
+    summary: dict[str, Any] = {
+        "status": status,
+        "aggregation": "mean across successful seeds; total_queries summed",
+        "configured_seeds": list(configured_seeds),
+        "attempted_runs": len(results),
+        "successful_runs": len(successful),
+        "successful_seeds": [result.seed for result in successful],
+        "failed_runs": failed_runs,
+        "seed_results": [
+            {
+                "cell_id": result.cell_id,
+                "seed": result.seed,
+                "success": result.success,
+                "error": result.error_message if not result.success else "",
+            }
+            for result in results
+        ],
+    }
+    if successful:
+        summary["cell_id"] = successful[0].cell_id
+        for metric in (
+            "recall_at_k",
+            "precision_at_k",
+            "mrr",
+            "ndcg",
+            "latency_p50_ms",
+            "latency_p90_ms",
+            "latency_p99_ms",
+        ):
+            summary[metric] = statistics.mean(getattr(result, metric) for result in successful)
+        summary["total_queries"] = sum(result.total_queries for result in successful)
+    else:
+        summary["reason"] = "No final-test seed completed successfully."
+    return summary
+
 
 class StudyAggregator(MatrixAggregator):
     """Aggregates StudyRunResult objects with study-specific rankings."""
 
-    def __init__(self, results: list, dataset_name: str | None = None):
+    def __init__(self, results: list[StudyRunResult], dataset_name: str | None = None):
         super().__init__(results)
         # Keep reference with study-specific fields intact
         self._study_results = [r for r in results if r.success]
@@ -77,6 +160,70 @@ class StudyAggregator(MatrixAggregator):
                 if not getattr(r, "dataset_name", ""):
                     with contextlib.suppress(AttributeError, TypeError):
                         object.__setattr__(r, "dataset_name", dataset_name)
+
+    @staticmethod
+    def _configuration_key(result: Any) -> tuple[Any, ...]:
+        """Return execution dimensions, excluding seed and descriptive phase labels."""
+        fields = (
+            "memory_type",
+            "retrieval_strategy",
+            "decay_policy",
+            "lambda_value",
+            "pruning_threshold",
+            "workload_profile",
+            "embedding_model",
+            "embedding_backend",
+            "bm25_weight",
+            "semantic_weight",
+            "reranker_model",
+            "top_k",
+            "ranking_alpha",
+            "archival_floor",
+            "archival_day_threshold",
+            "tiered_working_days",
+            "backend",
+            "scoring_mode",
+            "test_holdout_fraction",
+            "query_start_fraction",
+            "query_end_fraction",
+        )
+        return tuple(getattr(result, field, None) for field in fields)
+
+    def best_configuration_by_mean(self) -> ConfigurationSelection | None:
+        """Select the configuration with the highest mean composite across seeds."""
+        grouped: dict[tuple[Any, ...], list[StudyRunResult]] = defaultdict(list)
+        for result in self._study_results:
+            grouped[self._configuration_key(result)].append(result)
+        if not grouped:
+            return None
+
+        candidates = []
+        for key, rows in grouped.items():
+            scores_by_seed: dict[int, list[float]] = defaultdict(list)
+            for result in rows:
+                scores_by_seed[result.seed].append(result.composite_score())
+            mean_score = statistics.mean(
+                statistics.mean(seed_scores) for seed_scores in scores_by_seed.values()
+            )
+            candidates.append((mean_score, repr(key), rows, scores_by_seed))
+
+        mean_score, _, rows, scores_by_seed = max(candidates, key=lambda item: (item[0], item[1]))
+        representative = min(rows, key=lambda result: (result.seed, result.cell_id))
+        validation_cell_ids = tuple(
+            result.cell_id for result in sorted(rows, key=lambda result: (result.seed, result.cell_id))
+        )
+        return ConfigurationSelection(
+            result=representative,
+            mean_composite_score=mean_score,
+            validation_runs=len(rows),
+            validation_seeds=tuple(sorted(scores_by_seed)),
+            validation_cell_ids=validation_cell_ids,
+        )
+
+    def best_overall(self) -> Any | None:
+        """Return the representative row for the best seed-averaged configuration."""
+        selection = self.best_configuration_by_mean()
+        return selection.result if selection is not None else None
 
     @classmethod
     def from_csv(cls, path: Path, source_run_id: str = "") -> StudyAggregator:
@@ -114,7 +261,7 @@ class StudyAggregator(MatrixAggregator):
     # populations must match the corresponding rank_by_* population.
     _HEAD_TO_HEAD_GROUPS = frozenset({"retrieval_strategy", "memory_type", "embedding_model"})
 
-    def _population_for(self, group_by: str) -> list:
+    def _population_for(self, group_by: str) -> list[StudyRunResult]:
         """Rows to use when grouping by `group_by` for CIs/significance.
 
         Must select the same cells as the corresponding rank_by_* method —
@@ -130,7 +277,7 @@ class StudyAggregator(MatrixAggregator):
         return rows
 
     @staticmethod
-    def _is_sweep_variant(r) -> bool:
+    def _is_sweep_variant(r: object) -> bool:
         """Cells from tuning sweeps that must not enter head-to-head rankings.
 
         Phase 3 sweeps ONE strategy (hybrid) across the BM25-weight grid and
@@ -150,7 +297,7 @@ class StudyAggregator(MatrixAggregator):
             return True
         return phase.startswith("phase4") and getattr(r, "decay_policy", "none") != "none"
 
-    def rank_by_retrieval_strategy(self) -> list[dict]:
+    def rank_by_retrieval_strategy(self) -> list[dict[str, Any]]:
         """Rank strategies by recall, excluding tuning-sweep cells.
 
         See _is_sweep_variant — strategy quality is judged from cells where
@@ -175,7 +322,7 @@ class StudyAggregator(MatrixAggregator):
 
     # ─── Per-memory-type breakdown ───────────────────────────────────────────
 
-    def rank_by_memory_type(self) -> list[dict]:
+    def rank_by_memory_type(self) -> list[dict[str, Any]]:
         """Rank memory types by recall, excluding tuning-sweep cells.
 
         Same contamination concern as rank_by_retrieval_strategy — sweep
@@ -194,7 +341,7 @@ class StudyAggregator(MatrixAggregator):
 
     # ─── Embedding model axis ────────────────────────────────────────────────
 
-    def rank_by_embedding_model(self) -> list[dict]:
+    def rank_by_embedding_model(self) -> list[dict[str, Any]]:
         """Rank (embedding_model, embedding_backend) pairs by avg recall.
 
         Groups by the (model, backend) tuple so sentence-transformers bge-m3
@@ -224,14 +371,15 @@ class StudyAggregator(MatrixAggregator):
               runs                 (int)   — number of benchmark cells
               platforms            (list)  — sorted list of platforms seen
         """
-        Key = tuple  # (model, backend)
-        by_key: dict[Key, list] = defaultdict(list)
-        by_lat_platform: dict[Key, dict[str, list]] = defaultdict(lambda: defaultdict(list))
-        by_noise: dict[Key, list] = defaultdict(list)
-        by_mrr: dict[Key, list] = defaultdict(list)
-        by_ndcg: dict[Key, list] = defaultdict(list)
-        by_prec: dict[Key, list] = defaultdict(list)
-        by_strat: dict[Key, set] = defaultdict(set)
+        by_key: dict[tuple[str, str], list[float]] = defaultdict(list)
+        by_lat_platform: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        by_noise: dict[tuple[str, str], list[float]] = defaultdict(list)
+        by_mrr: dict[tuple[str, str], list[float]] = defaultdict(list)
+        by_ndcg: dict[tuple[str, str], list[float]] = defaultdict(list)
+        by_prec: dict[tuple[str, str], list[float]] = defaultdict(list)
+        by_strat: dict[tuple[str, str], set[str]] = defaultdict(set)
 
         # recency/bm25/bm25l/llm_rerank cells may carry an embedding tag from
         # the sweep config but never consult it, and sweep cells vary the
@@ -287,7 +435,7 @@ class StudyAggregator(MatrixAggregator):
 
     # ─── BM25 weight axis ────────────────────────────────────────────────────
 
-    def rank_by_bm25_weight(self) -> list[dict]:
+    def rank_by_bm25_weight(self) -> list[dict[str, Any]]:
         """Show recall/MRR by BM25 weight in hybrid configurations.
 
         Only considers results where retrieval_strategy == "hybrid".
@@ -320,9 +468,9 @@ class StudyAggregator(MatrixAggregator):
         if not hybrid:
             return []
 
-        by_weight: dict[float, list] = defaultdict(list)
-        by_weight_mrr: dict[float, list] = defaultdict(list)
-        by_weight_noise: dict[float, list] = defaultdict(list)
+        by_weight: dict[float, list[float]] = defaultdict(list)
+        by_weight_mrr: dict[float, list[float]] = defaultdict(list)
+        by_weight_noise: dict[float, list[float]] = defaultdict(list)
 
         for r in hybrid:
             w = getattr(r, "bm25_weight", None)
@@ -347,7 +495,7 @@ class StudyAggregator(MatrixAggregator):
 
     # ─── Reranker axis ───────────────────────────────────────────────────────
 
-    def rank_by_reranker(self) -> list[dict]:
+    def rank_by_reranker(self) -> list[dict[str, Any]]:
         """Rank reranker models by avg recall, show improvement over no-reranking.
 
         Lift formula:
@@ -378,10 +526,10 @@ class StudyAggregator(MatrixAggregator):
               mrr_lift_vs_none      (float) — avg_mrr minus baseline "none" MRR
               runs                  (int)   — number of benchmark cells
         """
-        by_rr: dict[str, list] = defaultdict(list)
-        by_rr_mrr: dict[str, list] = defaultdict(list)
-        by_rr_prec: dict[str, list] = defaultdict(list)
-        by_rr_lat: dict[str, list] = defaultdict(list)
+        by_rr: dict[str, list[float]] = defaultdict(list)
+        by_rr_mrr: dict[str, list[float]] = defaultdict(list)
+        by_rr_prec: dict[str, list[float]] = defaultdict(list)
+        by_rr_lat: dict[str, list[float]] = defaultdict(list)
 
         phase5_cells = [
             r for r in self._study_results
@@ -430,7 +578,7 @@ class StudyAggregator(MatrixAggregator):
         ci_level: float = 0.95,
         seed: int = 0,
         group_by: str = "retrieval_strategy",
-    ) -> dict[str, dict]:
+    ) -> dict[str, dict[str, float | int]]:
         """Compute bootstrap confidence intervals for a metric grouped by a dimension.
 
         Method: non-parametric percentile bootstrap.
@@ -510,7 +658,7 @@ class StudyAggregator(MatrixAggregator):
         metric: str = "recall_at_k",
         n_bootstrap: int = 1000,
         group_by: str = "retrieval_strategy",
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Return a table of groups sorted by mean, with CI and overlap flags.
 
         Two groups are marked 'significantly different' when their 95% CIs
@@ -546,7 +694,7 @@ class StudyAggregator(MatrixAggregator):
         metric: str = "recall_at_k",
         group_by: str = "retrieval_strategy",
         alpha: float = 0.05,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Paired Wilcoxon signed-rank test between every pair of groups.
 
         More powerful than non-overlapping CI test for non-normal distributions
@@ -584,7 +732,7 @@ class StudyAggregator(MatrixAggregator):
             pair_keys[g][pair_key] = val
 
         groups = sorted(by_group.keys())
-        results = []
+        results: list[dict[str, Any]] = []
         for i, ga in enumerate(groups):
             for gb in groups[i + 1:]:
                 # Attempt paired test using aligned keys
@@ -595,10 +743,12 @@ class StudyAggregator(MatrixAggregator):
                     diffs = [a - b for a, b in zip(a_vals, b_vals)]
                     # Wilcoxon signed-rank on differences
                     if len(set(diffs)) > 1:  # skip if all differences are zero
-                        stat, p = _sp_stats.wilcoxon(diffs, alternative="two-sided")
+                        wilcoxon_result = _sp_stats.wilcoxon(diffs, alternative="two-sided")
+                        stat = float(wilcoxon_result.statistic)
+                        p = float(wilcoxon_result.pvalue)
                         n = len(diffs)
                         z = _sp_stats.norm.ppf(1 - p / 2)  # approximate Z from p
-                        effect_r = abs(z) / math.sqrt(n)
+                        effect_r = float(abs(z) / math.sqrt(n))
                         test_type = "wilcoxon_paired"
                     else:
                         stat, p, effect_r, test_type = 0.0, 1.0, 0.0, "no_variance"
@@ -607,10 +757,14 @@ class StudyAggregator(MatrixAggregator):
                     a_vals = by_group[ga]
                     b_vals = by_group[gb]
                     if len(a_vals) >= 3 and len(b_vals) >= 3:
-                        stat, p = _sp_stats.mannwhitneyu(a_vals, b_vals, alternative="two-sided")
+                        mannwhitney_result = _sp_stats.mannwhitneyu(
+                            a_vals, b_vals, alternative="two-sided"
+                        )
+                        stat = float(mannwhitney_result.statistic)
+                        p = float(mannwhitney_result.pvalue)
                         n = len(a_vals) + len(b_vals)
                         z = _sp_stats.norm.ppf(1 - p / 2)
-                        effect_r = abs(z) / math.sqrt(n)
+                        effect_r = float(abs(z) / math.sqrt(n))
                         test_type = "mannwhitney_unpaired"
                     else:
                         stat, p, effect_r, test_type = 0.0, 1.0, 0.0, "insufficient_n"
@@ -644,9 +798,9 @@ class StudyAggregator(MatrixAggregator):
 
     # ─── Phase summary ───────────────────────────────────────────────────────
 
-    def best_per_phase(self) -> dict[str, dict]:
+    def best_per_phase(self) -> dict[str, dict[str, Any]]:
         """Return the single best result (by composite) per study phase."""
-        by_phase: dict[str, list] = defaultdict(list)
+        by_phase: dict[str, list[StudyRunResult]] = defaultdict(list)
         for r in self._study_results:
             phase = getattr(r, "study_phase", "general")
             by_phase[phase].append(r)
@@ -686,7 +840,7 @@ class StudyAggregator(MatrixAggregator):
 
     # ─── Per-dataset breakdown ───────────────────────────────────────────────
 
-    def rank_by_dataset(self) -> dict[str, dict]:
+    def rank_by_dataset(self) -> dict[str, dict[str, Any]]:
         """Return per-dataset best strategy and best embedding model.
 
         Different datasets have very different characteristics:
@@ -701,7 +855,7 @@ class StudyAggregator(MatrixAggregator):
         Returns a dict keyed by dataset name, each with its own rankings and
         recommendations independent of the other datasets.
         """
-        by_dataset: dict[str, list] = defaultdict(list)
+        by_dataset: dict[str, list[StudyRunResult]] = defaultdict(list)
         for r in self._study_results:
             # dataset name comes from the run_id prefix added by from_csv()
             # or from the cell's workload_profile as a proxy
@@ -732,7 +886,7 @@ class StudyAggregator(MatrixAggregator):
 
     # ─── Full summary ────────────────────────────────────────────────────────
 
-    def study_summary(self) -> dict:
+    def study_summary(self) -> dict[str, Any]:
         base = self.summary()
         base["evaluation_protocol"] = {
             "test_holdout_fractions": sorted({
@@ -805,8 +959,8 @@ class StudyReporter:
         agg: StudyAggregator,
         run_id: str,
         skip_plots: bool = False,
-        all_results: list | None = None,
-        run_metadata: dict | None = None,
+        all_results: list[StudyRunResult] | None = None,
+        run_metadata: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         """Write all report files and return a dict of {label: absolute_path}.
 
@@ -840,7 +994,7 @@ class StudyReporter:
         return paths
 
     def _write_json(
-        self, agg: StudyAggregator, run_id: str, ts: str, run_metadata: dict | None
+        self, agg: StudyAggregator, run_id: str, ts: str, run_metadata: dict[str, Any] | None
     ) -> str:
         path = self._out / f"study_{ts}_{run_id}_summary.json"
         summary = agg.study_summary()
@@ -870,7 +1024,7 @@ class StudyReporter:
         return str(path)
 
     def _write_text(
-        self, agg: StudyAggregator, run_id: str, ts: str, run_metadata: dict | None
+        self, agg: StudyAggregator, run_id: str, ts: str, run_metadata: dict[str, Any] | None
     ) -> str:
         path = self._out / f"study_{ts}_{run_id}_report.txt"
         lines = self._format_report(agg, run_id, run_metadata)
@@ -879,7 +1033,7 @@ class StudyReporter:
         return str(path)
 
     def _format_report(
-        self, agg: StudyAggregator, run_id: str, run_metadata: dict | None = None
+        self, agg: StudyAggregator, run_id: str, run_metadata: dict[str, Any] | None = None
     ) -> list[str]:
         sep = "=" * 76
         metadata = run_metadata or {}
@@ -924,12 +1078,22 @@ class StudyReporter:
                     f"  Final test:  {final_test.get('status', 'unknown')} "
                     f"(holdout={final_test.get('holdout_fraction', 0.0):.0%})"
                 )
-                if final_test.get("status") == "completed":
+                if final_test.get("status") in ("completed", "partial"):
                     lines.append(
                         f"    Recall@K={final_test.get('recall_at_k', 0.0):.4f}  "
                         f"MRR={final_test.get('mrr', 0.0):.4f}  "
-                        f"P50={final_test.get('latency_p50_ms', 0.0):.1f}ms"
+                        f"P50={final_test.get('latency_p50_ms', 0.0):.1f}ms  "
+                        f"Seeds={final_test.get('successful_runs', 0)}/"
+                        f"{len(final_test.get('configured_seeds', []))}"
                     )
+                    for failure in final_test.get("failed_runs", [])[:5]:
+                        lines.append(
+                            f"    Seed {failure.get('seed')}: {failure.get('error', 'failed')}"
+                        )
+                    if len(final_test.get("failed_runs", [])) > 5:
+                        lines.append(
+                            f"    ... {len(final_test['failed_runs']) - 5} additional seed failures"
+                        )
                 elif final_test.get("reason"):
                     lines.append(f"    Reason: {final_test['reason']}")
             if failed_cells:
@@ -945,7 +1109,7 @@ class StudyReporter:
             best_f1 = (2 * best.recall_at_k * best_prec / (best.recall_at_k + best_prec)) if (best.recall_at_k + best_prec) > 0 else 0.0
             lines += [
                 "",
-                "BEST OVERALL CONFIGURATION  (ranked by composite score)",
+                "BEST OVERALL CONFIGURATION  (mean composite across validation seeds)",
                 f"  Memory:     {best.memory_type}",
                 f"  Strategy:   {best.retrieval_strategy}",
                 f"  Embedding:  {getattr(best, 'embedding_model', '—')}",

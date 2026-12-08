@@ -49,7 +49,7 @@ class StructuredFormatter(logging.Formatter):
             log_entry["span_id"] = format(span_context.span_id, "016x")
 
         if hasattr(record, "benchmark_data"):
-            log_entry["data"] = record.benchmark_data  # type: ignore[attr-defined]
+            log_entry["data"] = record.benchmark_data
 
         if record.exc_info and record.exc_info[1] is not None:
             log_entry["exception"] = {

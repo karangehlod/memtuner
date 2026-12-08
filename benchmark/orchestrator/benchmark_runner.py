@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from benchmark.evaluation.aggregator import MetricAggregator
@@ -77,7 +78,7 @@ class BenchmarkRunner:
             answer_evaluator=answer_evaluator,
         )
 
-    def run(self, scenarios: list[BenchmarkScenario]) -> BenchmarkRunResult:
+    def run(self, scenarios: Sequence[BenchmarkScenario]) -> BenchmarkRunResult:
         """Execute a complete benchmark run across all scenarios.
 
         Args:
@@ -172,7 +173,7 @@ class BenchmarkRunner:
     def _compute_aggregates(
         self,
         scenario_results: list[ScenarioMetrics],
-    ) -> dict[str, float]:
+    ) -> dict[str, float | int]:
         """Compute weighted aggregate metrics across scenarios.
 
         Args:
@@ -186,6 +187,7 @@ class BenchmarkRunner:
             return {
                 "aggregate_recall_at_k": 0.0,
                 "aggregate_temporal_accuracy": 0.0,
+                "aggregate_temporal_query_count": 0,
                 "aggregate_contamination_rate": 0.0,
             }
 
@@ -194,14 +196,19 @@ class BenchmarkRunner:
             return {
                 "aggregate_recall_at_k": 0.0,
                 "aggregate_temporal_accuracy": 0.0,
+                "aggregate_temporal_query_count": 0,
                 "aggregate_contamination_rate": 0.0,
             }
 
         weighted_recall = (
             sum(sr.recall_at_k * sr.total_queries for sr in scenario_results) / total_queries
         )
+        temporal_query_count = sum(sr.temporal_query_count for sr in scenario_results)
         weighted_temporal = (
-            sum(sr.temporal_accuracy * sr.total_queries for sr in scenario_results) / total_queries
+            sum(sr.temporal_accuracy * sr.temporal_query_count for sr in scenario_results)
+            / temporal_query_count
+            if temporal_query_count
+            else 0.0
         )
         weighted_contamination = (
             sum(sr.contamination_rate * sr.total_queries for sr in scenario_results) / total_queries
@@ -210,5 +217,6 @@ class BenchmarkRunner:
         return {
             "aggregate_recall_at_k": weighted_recall,
             "aggregate_temporal_accuracy": weighted_temporal,
+            "aggregate_temporal_query_count": temporal_query_count,
             "aggregate_contamination_rate": weighted_contamination,
         }

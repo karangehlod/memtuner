@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from benchmark.gold.dataset_profiles import get_profile
 
@@ -93,7 +94,7 @@ class NarrativeReportGenerator:
 
     def generate(
         self,
-        per_dataset_summary: dict[str, dict],
+        per_dataset_summary: dict[str, dict[str, Any]],
         output_path: Path | None = None,
     ) -> str:
         """Generate the narrative report.
@@ -134,7 +135,7 @@ class NarrativeReportGenerator:
             "",
         ]
 
-    def _executive_summary(self, summaries: dict[str, dict]) -> list[str]:
+    def _executive_summary(self, summaries: dict[str, dict[str, Any]]) -> list[str]:
         lines = ["─" * 72, "  TOP-RANKED CONFIGURATION PER DATASET", "─" * 72, ""]
         for ds_name, summary in sorted(summaries.items()):
             profile = get_profile(ds_name)
@@ -152,12 +153,12 @@ class NarrativeReportGenerator:
             ]
         return lines
 
-    def _winner_matrix(self, summaries: dict[str, dict]) -> list[str]:
+    def _winner_matrix(self, summaries: dict[str, dict[str, Any]]) -> list[str]:
         strategies = ["bm25", "embeddings", "hybrid", "recency", "api_embeddings"]
         present_strats = set()
-        for s in summaries.values():
-            for row in s.get("retrieval_strategy_ranking", []):
-                present_strats.add(row["retrieval_strategy"])
+        for summary in summaries.values():
+            for ranking in summary.get("retrieval_strategy_ranking", []):
+                present_strats.add(ranking["retrieval_strategy"])
         strategies = [s for s in strategies if s in present_strats]
 
         lines = ["─" * 72, "  RECALL@K BY STRATEGY × DATASET  (★ = top-ranked per dataset)", "─" * 72, ""]
@@ -172,20 +173,20 @@ class NarrativeReportGenerator:
                 r["retrieval_strategy"]: r["avg_recall"]
                 for r in summary.get("retrieval_strategy_ranking", [])
             }
-            row = f"  {ds_name:<20}"
-            for s in strategies:
-                if s not in strat_ranks:
-                    row += f"  {'—':<14}"
-                elif s == winner:
-                    row += f"  {'★ ' + f'{strat_ranks[s]:.3f}':<14}"
+            row_text = f"  {ds_name:<20}"
+            for strategy in strategies:
+                if strategy not in strat_ranks:
+                    row_text += f"  {'—':<14}"
+                elif strategy == winner:
+                    row_text += f"  {'★ ' + f'{strat_ranks[strategy]:.3f}':<14}"
                 else:
-                    row += f"  {strat_ranks[s]:.3f}{'':<9}"
-            lines.append(row)
+                    row_text += f"  {strat_ranks[strategy]:.3f}{'':<9}"
+            lines.append(row_text)
 
         lines.append("")
         return lines
 
-    def _dataset_section(self, ds_name: str, summary: dict) -> list[str]:
+    def _dataset_section(self, ds_name: str, summary: dict[str, Any]) -> list[str]:
         profile = get_profile(ds_name)
         recs = summary.get("recommendations", {})
         best_strat = recs.get("best_retrieval_strategy") or "—"
@@ -244,7 +245,7 @@ class NarrativeReportGenerator:
 
         return lines
 
-    def _cross_dataset_insights(self, summaries: dict[str, dict]) -> list[str]:
+    def _cross_dataset_insights(self, summaries: dict[str, dict[str, Any]]) -> list[str]:
         """Synthesise patterns from actual results across all datasets."""
         lines = ["─" * 72, "  CROSS-DATASET MEASUREMENT SUMMARY", "─" * 72, ""]
 
@@ -311,15 +312,15 @@ class NarrativeReportGenerator:
 
         if decay_data:
             # Group by policy, show best lambda per policy
-            by_policy: dict[str, list] = {}
+            by_policy: dict[str, list[tuple[float, float]]] = {}
             for policy, lam, recall in decay_data:
                 by_policy.setdefault(policy, []).append((lam, recall))
 
             for policy, entries in sorted(by_policy.items()):
                 entries.sort(key=lambda x: -x[1])  # best recall first
-                best_lam, best_recall = entries[0]
+                lambda_value, best_recall = entries[0]
                 lines.append(
-                    f"    {policy:<14}  best λ={best_lam:.3f}  recall={best_recall:.4f}  "
+                    f"    {policy:<14}  best λ={lambda_value:.3f}  recall={best_recall:.4f}  "
                     f"(tested {len(entries)} λ values)"
                 )
             lines.append("")
@@ -366,7 +367,7 @@ class NarrativeReportGenerator:
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _best_lambda(summary: dict) -> str:
+def _best_lambda(summary: dict[str, Any]) -> str:
     """Extract best lambda from actual decay ranking results.
     Returns '—' if Phase 5 was not run (no decay data available).
     Never falls back to a hardcoded default.
@@ -382,7 +383,7 @@ def _best_lambda(summary: dict) -> str:
         return "—"
 
 
-def _best_bm25_weight(summary: dict) -> str:
+def _best_bm25_weight(summary: dict[str, Any]) -> str:
     """Extract best BM25 weight from actual hybrid sweep results.
     Returns '—' if Phase 3 was not run.
     """
@@ -402,7 +403,8 @@ def _wrap(text: str, width: int = 68, prefix: str = "  ") -> str:
     if len(text) <= width:
         return text
     words = text.split()
-    lines, current = [], []
+    lines: list[str] = []
+    current: list[str] = []
     length = 0
     for word in words:
         if length + len(word) + 1 > width and current:

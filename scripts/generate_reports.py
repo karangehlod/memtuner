@@ -22,6 +22,7 @@ import sys
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any, TypedDict
 
 # Load config — YAML + .env overrides.  cfg is the single source of truth.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,6 +31,15 @@ from config import cfg
 # Module-level aliases so the rest of the file stays readable
 DATASET_MAP: dict[int, str] = cfg.datasets.query_count_to_name
 COMPOSITE_W: dict[str, float] = cfg.composite.weights
+
+_Cell = dict[str, Any]
+
+
+class _EmbeddingRanking(TypedDict):
+    name: str
+    full: str
+    n: int
+    avg: float
 
 # Strategies whose results actually depend on the embedding model: semantic and
 # hybrid embed with it, colbert uses it as the token encoder, adaptive forwards
@@ -53,7 +63,7 @@ WINNER_MIN_N = 3
 
 # ── Data loading ──────────────────────────────────────────────────────────────
 
-def _resolve_dataset_name(row: dict) -> str:
+def _resolve_dataset_name(row: _Cell) -> str:
     """Canonical dataset name for one grid row.
 
     Preference order:
@@ -81,7 +91,7 @@ def _resolve_dataset_name(row: dict) -> str:
     return f"unknown_{nq}"
 
 
-def _backfill_unknown_datasets(rows: list[dict], group_label: str) -> None:
+def _backfill_unknown_datasets(rows: list[_Cell], group_label: str) -> None:
     """Assign a dataset name to rows that couldn't be identified by query count.
 
     Each study runs exactly one dataset, so when a study's identifiable rows all
@@ -104,7 +114,7 @@ def _backfill_unknown_datasets(rows: list[dict], group_label: str) -> None:
               file=sys.stderr)
 
 
-def _dedup_fast_sweep(rows: list[dict], group_label: str) -> list[dict]:
+def _dedup_fast_sweep(rows: list[_Cell], group_label: str) -> list[_Cell]:
     """Collapse duplicated phase-3 fast-sweep measurements.
 
     Fast-sweep cells produced before the per-type indexing fix recorded one
@@ -114,8 +124,8 @@ def _dedup_fast_sweep(rows: list[dict], group_label: str) -> list[dict]:
     in every average. Genuinely distinct runs always differ in some metric,
     so only provable duplicates are dropped.
     """
-    seen: dict[tuple, dict] = {}
-    kept: list[dict] = []
+    seen: dict[tuple[Any, ...], _Cell] = {}
+    kept: list[_Cell] = []
     dropped = 0
     for r in rows:
         if r.get("study_phase") == "phase3_hybrid_weight":
@@ -142,12 +152,12 @@ def _dedup_fast_sweep(rows: list[dict], group_label: str) -> list[dict]:
     return kept
 
 
-def load_all_cells(output_dir: Path) -> list[dict]:
-    cells: list[dict] = []
+def load_all_cells(output_dir: Path) -> list[_Cell]:
+    cells: list[_Cell] = []
     for study_dir in sorted(output_dir.iterdir()):
         if not study_dir.is_dir() or not study_dir.name.startswith("study_"):
             continue
-        study_cells: list[dict] = []
+        study_cells: list[_Cell] = []
         for csv_path in study_dir.glob("*_grid.csv"):
             try:
                 with open(csv_path, newline="", encoding="utf-8") as f:
@@ -186,7 +196,7 @@ def _warn_if_dropping_datasets(master_path: Path, new_datasets: set[str]) -> Non
               f"--from-master instead.", file=sys.stderr)
 
 
-def load_cells_from_master(master_path: Path) -> list[dict]:
+def load_cells_from_master(master_path: Path) -> list[_Cell]:
     """Load cells from an existing master_results.csv (e.g. produced on another
     machine) so its reports can be rebuilt locally with corrected attribution.
 
@@ -194,7 +204,7 @@ def load_cells_from_master(master_path: Path) -> list[dict]:
     query count and then backfilled per source study.
     """
     from collections import defaultdict as _dd
-    groups: dict[str, list[dict]] = _dd(list)
+    groups: dict[str, list[_Cell]] = _dd(list)
     with open(master_path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(line for line in f if not line.startswith("#"))
         for row in reader:
@@ -203,7 +213,7 @@ def load_cells_from_master(master_path: Path) -> list[dict]:
             row["dataset_name"] = _resolve_dataset_name(row)
             row["source_study"] = row.get("source_study") or "master"
             groups[row["source_study"]].append(row)
-    cells: list[dict] = []
+    cells: list[_Cell] = []
     for study, rows in sorted(groups.items()):
         _backfill_unknown_datasets(rows, study)
         cells.extend(_dedup_fast_sweep(rows, study))
@@ -215,20 +225,39 @@ def load_cells_from_master(master_path: Path) -> list[dict]:
 def _gate(r: float) -> float:
     return 1.0 if r >= cfg.composite.recall_gate else 0.0
 
-def composite(r: float, p: float, m: float, t: float) -> float:
+
+def _temporal_applicable(temporal: float, temporal_query_count: int | None) -> bool:
+    return temporal_query_count > 0 if temporal_query_count is not None else temporal > 0.0
+
+
+def _temporal_count(row: _Cell) -> int | None:
+    raw = str(row.get("temporal_query_count", "")).strip()
+    if raw in ("", "None", "none"):
+        return None
+    try:
+        return int(float(raw))
+    except (ValueError, OverflowError):
+        return None
+
+
+def composite(
+    r: float,
+    p: float,
+    m: float,
+    t: float,
+    temporal_query_count: int | None = None,
+) -> float:
     """Composite score matching MatrixRunResult.composite_score().
 
-    For non-temporal datasets t=0.0, so we renormalize by the active weight
-    sum (0.85) to keep the composite in [0,1]. Without renormalization the
-    max achievable composite would be 0.85 instead of 1.0, making the
-    master_results.csv 17.6% lower than the leaderboard rankings.
+    Temporal applicability metadata distinguishes an evaluated zero from a
+    query with no temporal constraint. Missing metadata uses legacy inference.
     """
     g = _gate(r)
     raw = g * (COMPOSITE_W["recall"] * r + COMPOSITE_W["precision"] * p
                + COMPOSITE_W["mrr"] * m + COMPOSITE_W["temporal"] * t)
-    # Renormalize: exclude the temporal weight when temporal_accuracy == 0
+    # Exclude the temporal weight only when no temporal query was applicable.
     active_w = (COMPOSITE_W["recall"] + COMPOSITE_W["precision"] + COMPOSITE_W["mrr"]
-                + (COMPOSITE_W["temporal"] if t > 0 else 0.0))
+                + (COMPOSITE_W["temporal"] if _temporal_applicable(t, temporal_query_count) else 0.0))
     return raw / active_w if active_w > 0 else 0.0
 
 
@@ -244,7 +273,7 @@ MATH_COLS = [
     "composite_formula",         # human-readable breakdown string
 ]
 
-def write_master_csv(cells: list[dict], out_path: Path) -> None:
+def write_master_csv(cells: list[_Cell], out_path: Path) -> None:
     if not cells:
         print("  [skip] No cells found — master CSV not written.", file=sys.stderr)
         return
@@ -264,7 +293,7 @@ def write_master_csv(cells: list[dict], out_path: Path) -> None:
             "# ============================================================",
             "# COMPOSITE SCORE FORMULA",
             "#   composite = gate × (w_R×R@10 + w_P×P@10 + w_M×MRR + w_T×TA) / active_weight_sum",
-            "#   active_weight_sum = 0.85 when TA=0 (non-temporal), 1.00 when TA>0",
+            "#   active_weight_sum = 0.85 when no temporal query applies; legacy rows infer from TA",
             "#   gate      = 1  if R@10 ≥ 0.01  else  0",
             "#   w_R=0.40  w_P=0.25  w_M=0.20  w_T=0.15  (sum=1.00)",
             "#",
@@ -284,20 +313,21 @@ def write_master_csv(cells: list[dict], out_path: Path) -> None:
             p = float(cell.get("precision_at_k",    0))
             m = float(cell.get("mrr",               0))
             t = float(cell.get("temporal_accuracy", 0))
+            temporal_count = _temporal_count(cell)
             g = _gate(r)
-            c = composite(r, p, m, t)
+            c = composite(r, p, m, t, temporal_count)
 
             active_w = (COMPOSITE_W["recall"] + COMPOSITE_W["precision"]
                         + COMPOSITE_W["mrr"]
-                        + (COMPOSITE_W["temporal"] if t > 0 else 0.0))
+                        + (COMPOSITE_W["temporal"]
+                           if _temporal_applicable(t, temporal_count) else 0.0))
             cell["recall_gate"]               = f"{g:.1f}"
             cell["w_recall"]                  = f"{COMPOSITE_W['recall']    * r * g:.6f}"
             cell["w_precision"]               = f"{COMPOSITE_W['precision'] * p * g:.6f}"
             cell["w_mrr"]                     = f"{COMPOSITE_W['mrr']       * m * g:.6f}"
             cell["w_temporal"]                = f"{COMPOSITE_W['temporal']  * t * g:.6f}"
             cell["composite_score_computed"]  = f"{c:.6f}"
-            # The divisor must appear in the string, otherwise the printed
-            # arithmetic doesn't reproduce the result for TA=0 rows
+            # Include the divisor so the displayed arithmetic reproduces the score.
             cell["composite_formula"] = (
                 f"gate={g:.0f} × (0.40×{r:.4f} + 0.25×{p:.4f} + 0.20×{m:.4f} + 0.15×{t:.4f})"
                 f" / {active_w:.2f} = {c:.6f}"
@@ -309,7 +339,7 @@ def write_master_csv(cells: list[dict], out_path: Path) -> None:
 
 # ── Formula doc ───────────────────────────────────────────────────────────────
 
-def write_formula_doc(out_path: Path, cells: list[dict] | None = None) -> None:
+def write_formula_doc(out_path: Path, cells: list[_Cell] | None = None) -> None:
     """Update the Per-Dataset Results section of the formula reference doc.
 
     The static formula content (sections 1–6, 8–9) is preserved exactly as written.
@@ -335,7 +365,7 @@ def write_formula_doc(out_path: Path, cells: list[dict] | None = None) -> None:
 
     # Build fresh section 7 from current cells
     DATASET_ORDER = cfg.datasets.display_order
-    by_ds: dict[str, list] = defaultdict(list)
+    by_ds: dict[str, list[_Cell]] = defaultdict(list)
     for c in cells:
         by_ds[c["dataset_name"]].append(c)
 
@@ -359,25 +389,28 @@ def write_formula_doc(out_path: Path, cells: list[dict] | None = None) -> None:
         rows = [r for r in rows if not _is_fullpool(r)] or rows
         best = max(rows, key=lambda r: composite(
             float(r.get("recall_at_k", 0)), float(r.get("precision_at_k", 0)),
-            float(r.get("mrr", 0)), float(r.get("temporal_accuracy", 0))
+            float(r.get("mrr", 0)), float(r.get("temporal_accuracy", 0)),
+            _temporal_count(r),
         ))
         r10  = float(best.get("recall_at_k",    0))
         p10  = float(best.get("precision_at_k", 0))
         mrr  = float(best.get("mrr",            0))
         ta   = float(best.get("temporal_accuracy", 0))
-        comp = composite(r10, p10, mrr, ta)
+        temporal_count = _temporal_count(best)
+        comp = composite(r10, p10, mrr, ta, temporal_count)
         strat  = best.get("retrieval_strategy", "")
         embed  = best.get("embedding_model", "").split("/")[-1]
         decay  = best.get("decay_policy", "")
         bm25w  = float(best.get("bm25_weight", 0))
         lines.append(f"| **{ds}** | {strat} | {embed} | {bm25w:.2f} | {decay} | **{r10:.4f}** | {comp:.4f} |")
-        results.append((ds, strat, embed, bm25w, decay, r10, p10, mrr, ta, comp, len(rows)))
+        results.append((ds, strat, embed, bm25w, decay, r10, p10, mrr, ta, temporal_count, comp, len(rows)))
 
     lines += ["", "### Composite breakdown per dataset (best config)", ""]
-    for ds, _strat, _embed, _bm25w, _decay, r10, p10, mrr, ta, comp, _n in results:
+    for ds, _strat, _embed, _bm25w, _decay, r10, p10, mrr, ta, temporal_count, comp, _n in results:
         gate = 1.0 if r10 >= cfg.composite.recall_gate else 0.0
         active_w = (COMPOSITE_W["recall"] + COMPOSITE_W["precision"] + COMPOSITE_W["mrr"]
-                    + (COMPOSITE_W["temporal"] if ta > 0 else 0.0))
+                    + (COMPOSITE_W["temporal"]
+                       if _temporal_applicable(ta, temporal_count) else 0.0))
         lines.append(
             f"```\n{ds:<14} = {gate:.0f} × "
             f"(0.40×{r10:.4f} + 0.25×{p10:.4f} + 0.20×{mrr:.4f} + 0.15×{ta:.4f})"
@@ -391,7 +424,7 @@ def write_formula_doc(out_path: Path, cells: list[dict] | None = None) -> None:
         "| Dataset | Cells benchmarked | Best strategy | Best Recall@10 |",
         "|---------|------------------|---------------|----------------|",
     ]
-    for ds, _strat, _embed, _bm25w, _decay, r10, _p10, _mrr, _ta, _comp, _n in results:
+    for ds, _strat, _embed, _bm25w, _decay, r10, _p10, _mrr, _ta, _temporal_query_count, _comp, _n in results:
         lines.append(f"| {ds} | {_n} | {_strat} | {r10:.4f} |")
 
     out_path.write_text(base + "\n".join(lines) + "\n", encoding="utf-8")
@@ -403,8 +436,8 @@ def write_formula_doc(out_path: Path, cells: list[dict] | None = None) -> None:
 def _avg(vals: list[float]) -> float:
     return sum(vals) / len(vals) if vals else 0.0
 
-def _agg_strategy(rows: list[dict]) -> list[dict]:
-    by_strat: dict[str, list] = defaultdict(list)
+def _agg_strategy(rows: list[_Cell]) -> list[_Cell]:
+    by_strat: dict[str, list[_Cell]] = defaultdict(list)
     for r in rows:
         by_strat[r["retrieval_strategy"]].append(r)
     result = []
@@ -413,7 +446,8 @@ def _agg_strategy(rows: list[dict]) -> list[dict]:
         p1s  = [float(x.get("precision_at_1", 0)) for x in rs]
         mrrs = [float(x.get("mrr", 0))            for x in rs]
         comps= [composite(float(x.get("recall_at_k",0)), float(x.get("precision_at_k",0)),
-                          float(x.get("mrr",0)), float(x.get("temporal_accuracy",0))) for x in rs]
+                          float(x.get("mrr",0)), float(x.get("temporal_accuracy",0)),
+                          _temporal_count(x)) for x in rs]
         result.append({
             "name": s, "n": len(rs),
             "avg": round(_avg(r10s), 4), "best": round(max(r10s), 4),
@@ -422,13 +456,13 @@ def _agg_strategy(rows: list[dict]) -> list[dict]:
         })
     return sorted(result, key=lambda x: -x["avg"])
 
-def _agg_decay(rows: list[dict], strategy: str | None = None) -> list[dict]:
+def _agg_decay(rows: list[_Cell], strategy: str | None = None) -> list[_Cell]:
     subset = [r for r in rows if strategy is None or r["retrieval_strategy"] == strategy]
     # Fast-sweep cells never vary decay (always 'none') and were measured under
     # a different condition, so counting them inflates the 'none' bucket against
     # the per-store decay-sweep cells — compare only comparable measurements.
     subset = [r for r in subset if r.get("study_phase") != "phase3_hybrid_weight"]
-    by_decay: dict[str, list] = defaultdict(list)
+    by_decay: dict[str, list[_Cell]] = defaultdict(list)
     for r in subset:
         by_decay[r["decay_policy"]].append(r)
     result = []
@@ -442,7 +476,7 @@ def _agg_decay(rows: list[dict], strategy: str | None = None) -> list[dict]:
                         "mrr": round(_avg(mrrs), 4)})
     return sorted(result, key=lambda x: -x["r10"])
 
-def _best_config(rows: list[dict]) -> dict | None:
+def _best_config(rows: list[_Cell]) -> _Cell | None:
     if not rows:
         return None
     best = max(rows, key=lambda r: float(r.get("composite_score", 0)))
@@ -458,21 +492,21 @@ def _best_config(rows: list[dict]) -> dict | None:
     }
 
 
-def _final_test_rows(rows: list[dict]) -> list[dict]:
+def _final_test_rows(rows: list[_Cell]) -> list[_Cell]:
     """Only a separate final-test rerun can support a deployment recommendation."""
     return [row for row in rows if row.get("study_phase") == "final_test"]
 
 
 # ── reports_data.js ───────────────────────────────────────────────────────────
 
-def _is_saturated(rows: list[dict]) -> bool:
+def _is_saturated(rows: list[_Cell]) -> bool:
     if len(rows) < SATURATION_MIN_N:
         return False
     near_perfect = sum(1 for r in rows if float(r.get("recall_at_k", 0)) >= SATURATION_RECALL)
     return near_perfect / len(rows) >= SATURATION_FRACTION
 
 
-def _is_fullpool(row: dict) -> bool:
+def _is_fullpool(row: _Cell) -> bool:
     """Cells measured over the full memory pool instead of one per-type store.
 
     Pre-fix fast-sweep cells (identifiable by their missing query counts, or by
@@ -488,7 +522,7 @@ def _is_fullpool(row: dict) -> bool:
     return row.get("study_phase") == "phase3_hybrid_weight" and nq == 0
 
 
-def _is_ranking_comparable(row: dict) -> bool:
+def _is_ranking_comparable(row: _Cell) -> bool:
     """Cells usable when ranking strategies or embeddings against each other.
 
     Tuning sweeps measure ONE strategy across many deliberately sub-optimal
@@ -505,8 +539,8 @@ def _is_ranking_comparable(row: dict) -> bool:
     return not (phase.startswith("phase4") and row.get("decay_policy") != "none")
 
 
-def build_reports_data(cells: list[dict]) -> dict:
-    by_ds: dict[str, list[dict]] = defaultdict(list)
+def build_reports_data(cells: list[_Cell]) -> _Cell:
+    by_ds: dict[str, list[_Cell]] = defaultdict(list)
     for c in cells:
         by_ds[c["dataset_name"]].append(c)
 
@@ -537,18 +571,18 @@ def build_reports_data(cells: list[dict]) -> dict:
 
     # ── global embedding ranking ──────────────────────────────────────────────
     # Only cells whose strategy actually consults the embedding model count.
-    by_embed: dict[str, list] = defaultdict(list)
+    by_embed: dict[str, list[float]] = defaultdict(list)
     for c in comparable_cells:
         if c.get("retrieval_strategy") not in EMBEDDING_STRATEGIES:
             continue
         em = c.get("embedding_model", "")
         if em and em != "none":
             by_embed[em].append(float(c.get("recall_at_k", 0)))
-    embed_ranking = sorted(
-        [{"name": k.split("/")[-1], "full": k, "n": len(v), "avg": round(_avg(v), 4)}
-         for k, v in by_embed.items()],
-        key=lambda x: -x["avg"]
-    )[:8]
+    embedding_rows: list[_EmbeddingRanking] = [
+        {"name": k.split("/")[-1], "full": k, "n": len(v), "avg": round(_avg(v), 4)}
+        for k, v in by_embed.items()
+    ]
+    embed_ranking = sorted(embedding_rows, key=lambda x: -x["avg"])[:8]
 
     # ── global decay ranking ──────────────────────────────────────────────────
     decay_ranking = _agg_decay(ranked_cells)
@@ -629,7 +663,7 @@ def build_reports_data(cells: list[dict]) -> dict:
     }
 
 
-def write_reports_data_js(data: dict, out_path: Path) -> None:
+def write_reports_data_js(data: _Cell, out_path: Path) -> None:
     ts  = data["generatedAt"]
     n   = data["totalCells"]
     js  = (
@@ -660,7 +694,7 @@ def generate(project_root: Path | None = None, skip_plots: bool = False,
         print("  No cells found. Run a benchmark first.", file=sys.stderr)
         return
 
-    ds_counts = defaultdict(int)
+    ds_counts: dict[str, int] = defaultdict(int)
     for c in cells:
         ds_counts[c["dataset_name"]] += 1
     print(f"  Loaded {len(cells)} cells:")

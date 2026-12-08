@@ -18,7 +18,7 @@ if project_root not in sys.path:
 from benchmark.workload.study_scheduler import _run_study_cell_worker
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gold-dataset", required=True)
     parser.add_argument("--memory-type", default="episodic")

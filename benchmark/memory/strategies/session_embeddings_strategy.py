@@ -15,12 +15,18 @@ The key insight: a single turn like "sushi" doesn't embed well for
 
 from __future__ import annotations
 
-try:
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
     import numpy as np
     from sentence_transformers import SentenceTransformer
-except ImportError:
-    SentenceTransformer = None
-    np = None
+else:
+    try:
+        import numpy as np
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        SentenceTransformer = None
+        np = None
 
 import contextlib
 
@@ -77,7 +83,7 @@ class SessionEmbeddingsStrategy(RetrievalStrategy):
         )
         if _use_mlx:
             try:
-                self._model = _MLXEmbedder(model_name)
+                self._model: SentenceTransformer | _MLXEmbedder = _MLXEmbedder(model_name)
             except Exception:
                 _use_mlx = False
 

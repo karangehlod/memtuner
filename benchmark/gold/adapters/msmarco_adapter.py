@@ -43,7 +43,8 @@ class MSMarcoAdapter(DatasetAdapter):
         if not data:
             raise ValidationError("MS MARCO dataset is empty")
 
-        all_memories, all_queries = {}, []
+        all_memories: dict[int, list[GoldMemoryEvent]] = {}
+        all_queries = []
 
         for q_idx, item in enumerate(data[:10000]):  # Limit for memory
             try:
@@ -58,7 +59,13 @@ class MSMarcoAdapter(DatasetAdapter):
                 # Document passages as memories
                 passages = item.get("passages", [])
                 for p_idx, passage in enumerate(passages[:5]):
-                    text = passage.get("passage_text", passage.get("passage", "")) if isinstance(passage, dict) else str(passage)
+                    text = (
+                        passage.get("passage_text", passage.get("passage", ""))
+                        if isinstance(passage, dict)
+                        else str(passage)
+                    )
+                    if not isinstance(text, str):
+                        raise TypeError("MS MARCO passage text must be a string")
 
                     memory = GoldMemoryEvent(
                         id=f"doc_{q_idx}_{p_idx}",

@@ -18,7 +18,7 @@ class ParetoPoint:
     precision: float
     latency_ms: float
     cost: float
-    config: dict
+    config: dict[str, object]
 
 
 def compute_pareto_frontier(points: list[ParetoPoint]) -> list[ParetoPoint]:
