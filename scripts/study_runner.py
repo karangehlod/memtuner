@@ -50,9 +50,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from benchmark.gold.schema import GoldDataset, GoldQuery
     from benchmark.workload.study_aggregator import ConfigurationSelection, StudyAggregator
     from benchmark.workload.study_matrix import StudyCell, StudyExpander
     from benchmark.workload.study_scheduler import StudyRunResult, StudyScheduler
+
+MIN_SCORED_QUERIES = 30
 
 # Ensure the project root (parent of scripts/) is on sys.path so that
 # `import benchmark` works whether this script is run from the project root,
@@ -242,7 +245,15 @@ Examples:
         "--evaluation-horizon",
         type=int,
         default=None,
-        help="Override evaluation horizon (number of dataset days to process)",
+        help="Cap evaluation at this many dataset days (queries after the cap are excluded)",
+    )
+    parser.add_argument(
+        "--allow-small-sample",
+        action="store_true",
+        help=(
+            "Allow fewer than 30 scored validation queries for an explicitly labeled "
+            "smoke run; datasets with zero scored queries are always skipped."
+        ),
     )
     parser.add_argument(
         "--test-holdout-fraction",
@@ -382,6 +393,8 @@ Examples:
 
     if not 0.0 <= args.test_holdout_fraction < 1.0:
         parser.error("--test-holdout-fraction must be in [0.0, 1.0)")
+    if args.evaluation_horizon is not None and args.evaluation_horizon < 1:
+        parser.error("--evaluation-horizon must be at least 1")
     if not 0.0 <= args.final_test_holdout_fraction < 1.0:
         parser.error("--final-test-holdout-fraction must be in [0.0, 1.0)")
     if args.test_holdout_fraction + args.final_test_holdout_fraction >= 1.0:
@@ -1486,6 +1499,36 @@ def _run_final_test_protocol(
     return metadata
 
 
+def _build_study_evaluation_scope(
+    dataset: GoldDataset,
+    evaluation_horizon: int,
+    holdout_fraction: float,
+    query_window: tuple[float, float],
+) -> tuple[list[GoldQuery], dict[str, str]]:
+    """Return the validation queries and memories available to retrieve them."""
+    from benchmark.scenario.loader import GoldDatasetScenario
+
+    scenario = GoldDatasetScenario(
+        dataset,
+        evaluation_horizon=evaluation_horizon,
+        test_frac=holdout_fraction,
+        query_start_fraction=query_window[0],
+        query_end_fraction=query_window[1],
+    )
+    scored_queries: list[GoldQuery] = []
+    injected_memories: dict[str, str] = {}
+    for day in scenario.active_days():
+        if day >= scenario.total_days():
+            continue
+        scored_queries.extend(scenario.get_queries_for_day(day))
+        day_events = scenario.get_events_for_day(day)
+        if day_events is not None:
+            injected_memories.update(
+                {event.id: event.content for event in day_events.memory_events}
+            )
+    return scored_queries, injected_memories
+
+
 def _run_single_dataset(
     args: argparse.Namespace,
     gold_path: Path,
@@ -1534,117 +1577,161 @@ def _run_single_dataset(
         print(f"  [skip] Delete {gold_path} and re-run to regenerate it.")
         return None
 
-    # ── Evaluation horizon: default to the dataset's natural span ────────────
-    # Documented contract (README): unless the user pins the horizon with
-    # --evaluation-horizon, or asks for a specific day-window simulation with
-    # --workload, the horizon covers the whole dataset — a fixed 50-day default
-    # silently excluded 100% of LoCoMo's queries (they run to day 721).
+    # ── Evaluation horizon: natural by default; explicit values are strict caps ─
     if args.evaluation_horizon is None and args.workload is None:
-        try:
-            _nat_span = max(
-                max((q.day for q in _preflight_ds.queries), default=0),
-                max((d.day for d in _preflight_ds.events), default=0),
-            ) + 1
-            if _nat_span > evaluation_horizon:
-                print(
-                    f"  [horizon] using dataset natural span: {_nat_span}d "
-                    f"(profile default {evaluation_horizon}d would exclude queries; "
-                    f"pin with --evaluation-horizon or --workload to override)"
-                )
-                evaluation_horizon = _nat_span
-        except Exception:
-            pass
+        natural_span = max(
+            max((query.day for query in _preflight_ds.queries), default=0),
+            max((events.day for events in _preflight_ds.events), default=0),
+        ) + 1
+        if natural_span != evaluation_horizon:
+            print(
+                f"  [horizon] using dataset natural span: {natural_span}d "
+                f"(profile default {evaluation_horizon}d; pin with "
+                "--evaluation-horizon or --workload to override)"
+            )
+        evaluation_horizon = natural_span
 
     # ── Evaluation horizon vs dataset coverage ───────────────────────────────
-    # Warn if the dataset contains queries on days beyond evaluation_horizon.
-    # Those queries are silently skipped — this is not a crash, just a coverage gap.
-    try:
-        from benchmark.workload.profile import HIGH_QPD as _HIGH_QPD
-        _dataset_max_day = max((q.day for q in _preflight_ds.queries), default=0)
-        _total_q = len(_preflight_ds.queries)
-        _skipped_q = sum(1 for q in _preflight_ds.queries if q.day >= evaluation_horizon)
-        if _skipped_q > 0:
-            # Only suggest high_qpd when its horizon actually covers the dataset
-            _alt = (" or --workload high_qpd"
-                    if _dataset_max_day < _HIGH_QPD.evaluation_horizon else "")
+    total_query_count = len(_preflight_ds.queries)
+    skipped_horizon_queries = sum(
+        1 for query in _preflight_ds.queries if query.day >= evaluation_horizon
+    )
+    if skipped_horizon_queries:
+        print(
+            f"  [horizon] {skipped_horizon_queries}/{total_query_count} dataset queries "
+            f"are outside the strict {evaluation_horizon}-day cap; they will not be scored."
+        )
+
+    validation_fraction = args.test_holdout_fraction
+    final_test_fraction = args.final_test_holdout_fraction
+    tuning_holdout_fraction = validation_fraction + final_test_fraction
+    validation_start_fraction = (
+        0.0 if tuning_holdout_fraction == 0.0 else 1.0 - tuning_holdout_fraction
+    )
+    validation_end_fraction = 1.0 - final_test_fraction
+    scored_queries, injected_memories = _build_study_evaluation_scope(
+        _preflight_ds,
+        evaluation_horizon,
+        tuning_holdout_fraction,
+        (validation_start_fraction, validation_end_fraction),
+    )
+    scored_query_count = len(scored_queries)
+    if scored_query_count == 0:
+        print(
+            "  [skip] The selected horizon and validation window contain no scored queries.",
+            file=sys.stderr,
+        )
+        return None
+
+    allow_small_sample = getattr(args, "allow_small_sample", False)
+    if scored_query_count < MIN_SCORED_QUERIES and not allow_small_sample:
+        print(
+            f"  [skip] only {scored_query_count} scored validation queries; at least "
+            f"{MIN_SCORED_QUERIES} are required. Use --allow-small-sample only for a "
+            "smoke run.",
+            file=sys.stderr,
+        )
+        return None
+    if scored_query_count < MIN_SCORED_QUERIES:
+        sample_adequacy = "smoke_override"
+        print(
+            f"  [size] SMOKE OVERRIDE: {scored_query_count} scored validation queries "
+            f"(<{MIN_SCORED_QUERIES}); results are not statistically meaningful."
+        )
+    else:
+        sample_adequacy = "adequate"
+        print(f"  [size] {scored_query_count} scored validation queries.")
+
+    # ── Leakage check ────────────────────────────────────────────────────────
+    from benchmark.evaluation.leakage_checker import LeakageChecker
+
+    leakage = LeakageChecker(min_overlap_chars=15).check(
+        [query.query for query in scored_queries], injected_memories
+    )
+    leakage_metadata = {
+        "status": "clean" if leakage.is_clean else "detected",
+        "policy": args.leakage_policy,
+        "leaked_queries": leakage.leaked_count,
+        "total_queries": leakage.total_queries,
+        "total_memories": len(injected_memories),
+        "leakage_rate": leakage.leakage_rate,
+    }
+    leakage_symbol = "CLEAN" if leakage.is_clean else "WARNING"
+    leakage_percent = leakage.leakage_rate * 100
+    print(
+        f"  [leakage] {leakage_symbol}: {leakage.leaked_count}/"
+        f"{leakage.total_queries} scored queries overlap "
+        f"{len(injected_memories)} injected memories ({leakage_percent:.1f}%)"
+    )
+    if not leakage.is_clean:
+        print(
+            f"\n  OVERLAP NOTE: {leakage_percent:.1f}% of scored queries overlap the "
+            "injected memory corpus. This favors lexical strategies and is expected "
+            "in retrieval benchmarks; weigh strategy gaps accordingly.\n",
+            file=sys.stderr,
+        )
+        if args.leakage_policy == "fail":
             print(
-                f"  [horizon] WARNING: evaluation_horizon={evaluation_horizon}d but dataset "
-                f"has queries up to day {_dataset_max_day}. "
-                f"{_skipped_q}/{_total_q} queries ({_skipped_q*100//_total_q}%) "
-                f"will NOT be evaluated. Use --evaluation-horizon {_dataset_max_day+1}"
-                f"{_alt} to include all queries."
-            )
-        if _total_q > 0 and _skipped_q == _total_q:
-            # Evaluating zero queries can only produce meaningless zero-cells —
-            # skip the dataset instead of burning compute on it.
-            print(
-                f"  [skip] evaluation_horizon={evaluation_horizon}d excludes ALL "
-                f"{_total_q} queries — re-run with --evaluation-horizon {_dataset_max_day+1}.",
+                "  [skip] --leakage-policy fail: refusing dataset with query/corpus "
+                "overlap (default policy: warn).",
                 file=sys.stderr,
             )
             return None
-    except Exception:
-        pass
 
-    # ── Statistical adequacy ──────────────────────────────────────────────────
-    # A handful of queries cannot rank strategies (CIs span most of [0, 1]);
-    # run it, but say plainly that the numbers are anecdotal.
-    try:
-        _nq_total = len(_preflight_ds.queries)
-        if 0 < _nq_total < 30:
-            print(
-                f"  [size] WARNING: only {_nq_total} queries — results from this "
-                f"dataset are anecdotal, not statistically meaningful (need ≥30; "
-                f"CIs will be flagged unreliable)."
-            )
-    except Exception:
-        pass
+    judge_model = (
+        getattr(args, "judge_model", "")
+        or os.environ.get("BENCHMARK_JUDGE_MODEL", "")
+        or os.environ.get("BENCHMARK_LLM_MODEL", "")
+    )
+    judge_endpoint = (
+        args.ollama_url
+        or os.environ.get("BENCHMARK_JUDGE_BASE_URL", "")
+        or os.environ.get("BENCHMARK_LLM_BASE_URL", "")
+        or os.environ.get("BENCHMARK_OPENAI_BASE_URL", "")
+    )
+    judge_configured = bool(judge_model and judge_endpoint)
+    gold_answer_query_count = sum(bool(query.gold_answer) for query in scored_queries)
+    if not judge_configured:
+        judge_status = "not_configured"
+    elif gold_answer_query_count == 0:
+        judge_status = "no_gold_answers"
+    elif gold_answer_query_count < scored_query_count:
+        judge_status = "partial_coverage"
+    else:
+        judge_status = "complete_coverage"
+    judge_coverage = {
+        "configured": judge_configured,
+        "scored_queries": scored_query_count,
+        "queries_with_gold_answer": gold_answer_query_count,
+        "coverage": gold_answer_query_count / scored_query_count,
+        "status": judge_status,
+    }
+    if judge_configured and gold_answer_query_count == 0:
+        print(
+            f"  [judge] configured, but 0/{scored_query_count} scored queries have "
+            "gold answers; no judge scores will be produced."
+        )
+    elif judge_configured:
+        print(
+            f"  [judge] gold-answer coverage: {gold_answer_query_count}/"
+            f"{scored_query_count} scored queries ({judge_coverage['coverage']:.1%})"
+        )
+    else:
+        print("  [judge] not configured; answer-quality scores will be skipped.")
 
-    # ── Leakage check ────────────────────────────────────────────────────────
-    # Detect whether any evaluation query appears verbatim in the memory corpus.
-    # > 1% leakage means the benchmark is measuring memorisation, not retrieval.
-    try:
-        from benchmark.evaluation.leakage_checker import LeakageChecker as _LeakageChecker
-        _mem_contents = {
-            ev.id: ev.content
-            for day in _preflight_ds.events
-            for ev in day.memory_events
-        }
-        _queries = [gq.query for gq in _preflight_ds.queries]
-        _leakage = _LeakageChecker(min_overlap_chars=15).check(_queries, _mem_contents)
-        _leakage_symbol = "CLEAN" if _leakage.is_clean else "WARNING"
-        _leak_pct = _leakage.leakage_rate * 100
-        leakage_metadata = {
-            "status": "clean" if _leakage.is_clean else "detected",
-            "policy": args.leakage_policy,
-            "leaked_queries": _leakage.leaked_count,
-            "total_queries": _leakage.total_queries,
-            "leakage_rate": _leakage.leakage_rate,
-        }
-        print(f"  [leakage] {_leakage_symbol}: {_leakage.leaked_count}/{_leakage.total_queries} "
-              f"queries overlap corpus ({_leak_pct:.1f}%)")
-        if not _leakage.is_clean:
-            import sys as _sys
-            print(
-                f"\n  ╔{'═'*58}╗\n"
-                f"  ║  OVERLAP NOTE: {_leak_pct:5.1f}% of queries verbatim-overlap    ║\n"
-                f"  ║  the memory corpus. This favors lexical strategies      ║\n"
-                f"  ║  (bm25/bm25l) and is expected in retrieval benchmarks;  ║\n"
-                f"  ║  weigh cross-strategy gaps on this dataset accordingly. ║\n"
-                f"  ╚{'═'*58}╝\n",
-                file=_sys.stderr,
-            )
-            if args.leakage_policy == "fail":
-                print(
-                    "  [skip] --leakage-policy fail: refusing dataset with query/corpus "
-                    "overlap (the default policy is warn — overlap is expected for "
-                    "retrieval benchmarks).",
-                    file=_sys.stderr,
-                )
-                return None
-    except Exception as _le:
-        leakage_metadata["error"] = str(_le)
-        print(f"  [leakage] check skipped: {_le}")
+    requested_horizon = (
+        args.evaluation_horizon
+        if args.evaluation_horizon is not None
+        else evaluation_horizon if args.workload else None
+    )
+    evaluation_metadata = {
+        "requested_horizon": requested_horizon,
+        "effective_horizon": evaluation_horizon,
+        "scored_query_count": scored_query_count,
+        "minimum_scored_queries": MIN_SCORED_QUERIES,
+        "sample_adequacy": sample_adequacy,
+        "judge_coverage": judge_coverage,
+    }
 
     # Auto-detect which memory types actually exist in this dataset.
     # Running semantic_store/preference_store cells against a dataset that has zero
@@ -1734,15 +1821,6 @@ def _run_single_dataset(
         print(f"  Seeds: {seeds}")
 
     # Shared expander used for phase headers (seed doesn't affect phase structure)
-    validation_fraction = args.test_holdout_fraction
-    final_test_fraction = args.final_test_holdout_fraction
-    tuning_holdout_fraction = validation_fraction + final_test_fraction
-    # With no holdout, evaluate the full timeline instead of creating [1.0, 1.0].
-    validation_start_fraction = (
-        0.0 if tuning_holdout_fraction == 0.0 else 1.0 - tuning_holdout_fraction
-    )
-    validation_end_fraction = 1.0 - final_test_fraction
-
     expander = StudyExpander(
         memory_types=effective_memory_types,
         ollama_base_url=args.ollama_url or "",
@@ -1787,6 +1865,9 @@ def _run_single_dataset(
                     seed_expander, scheduler,
                     best_embedding_model, best_embedding_backend,
                     gold_path, evaluation_horizon,
+                    test_holdout_fraction=tuning_holdout_fraction,
+                    query_start_fraction=validation_start_fraction,
+                    query_end_fraction=validation_end_fraction,
                 )
                 phase_results.extend(seed_results)
                 continue
@@ -1820,9 +1901,9 @@ def _run_single_dataset(
                 print(f"  [skip] No cells generated for phase {phase_num}.")
                 continue
 
-            # Phase 5 fast path: BM25 top-K candidates are IDENTICAL across all
-            # reranker cells (same corpus, same queries). Pre-compute BM25 once and
-            # cache it — each CrossEncoder cell reuses the same candidate lists
+            # Phase 5 fast path: BM25 rankings for the same corpus snapshot,
+            # user, and query are identical across reranker cells. Pre-compute them
+            # once and cache them — each CrossEncoder cell reuses the same candidates
             # without re-running BM25. Saves (N_rerankers - 1) × BM25_time ≈ 40s.
             if phase_num == 5:
                 _inject_bm25_candidate_cache(cells, str(gold_path), evaluation_horizon)
@@ -1902,10 +1983,15 @@ def _run_single_dataset(
         evaluation_horizon=evaluation_horizon,
         ollama_base_url=args.ollama_url or "",
     )
+    judge_coverage["observed_judge_query_evaluations"] = sum(
+        getattr(result, "llm_judge_queries", 0) for result in all_results
+    )
+    evaluation_metadata["study_cell_count"] = len(all_results)
     run_metadata = {
         "dataset_path": str(gold_path.resolve()),
         "dataset_fingerprint": sha256(gold_path.read_bytes()).hexdigest()[:16],
         "leakage": leakage_metadata,
+        "evaluation": evaluation_metadata,
         "validation_holdout_fraction": validation_fraction,
         "final_test": final_test_metadata,
     }
@@ -2076,13 +2162,11 @@ def _best_param_from_results(results: list[StudyRunResult], param_attr: str) -> 
 def _inject_bm25_candidate_cache(
     cells: list[StudyCell], gold_path: str, evaluation_horizon: int
 ) -> None:
-    """Pre-compute BM25 top-100 candidates for all Phase 5 queries.
+    """Pre-compute full BM25 rankings for Phase 5 user/query pairs.
 
-    Phase 5 cells all run BM25 → CrossEncoder two-stage reranking. The BM25
-    step (fetching top-100 candidates per query) is identical across every cell
-    since it uses the same corpus and queries. This function populates a module-level
-    cache in LLMRerankStrategy so each cell finds its BM25 candidates pre-fetched
-    rather than re-running BM25 (~8s × N_cells savings).
+    Cache entries are bound to the exact ordered corpus snapshot, user, and query.
+    Keeping full BM25 rankings here lets each strategy apply its configured
+    reranker_top_n consistently on a cache hit.
 
     Cells whose retrieval_strategy != "llm_rerank" are unaffected.
     """
@@ -2091,13 +2175,21 @@ def _inject_bm25_candidate_cache(
 
     from benchmark.gold.oracle import GoldOracle as _GoldOracle
     from benchmark.memory.strategies.bm25_strategy import BM25Strategy as _BM25Cls
+    from benchmark.memory.strategies.llm_rerank_strategy import (
+        _BM25_CANDIDATE_CACHE,
+        _bm25_corpus_fingerprint,
+    )
     from benchmark.models.memory_event import MemoryEvent as _MemEv
     from benchmark.models.memory_event import MemoryType as _MemTy
 
     try:
         gd = _GoldOracle().load_dataset(_Path(gold_path), scenario_name="phase5fast")
-    except Exception:
-        return  # non-fatal — cells will run BM25 themselves
+    except Exception as exc:
+        print(
+            "  [phase5-fast] BM25 precompute unavailable; cells will retrieve candidates "
+            f"normally ({type(exc).__name__})"
+        )
+        return
 
     all_mems = [
         _MemEv(id=e.id, user_id=e.user_id, type=e.type or _MemTy.EPISODIC,
@@ -2109,23 +2201,22 @@ def _inject_bm25_candidate_cache(
     bm25 = _BM25Cls()
     bm25.index(all_mems)
 
-    # Build query→BM25-candidates dict
-    _bm25_cache: dict[str, list[tuple[str, float]]] = {}
+    # Keep duplicate query text separate when it belongs to different users.
+    _bm25_cache: dict[tuple[str | None, str], list[tuple[str, float]]] = {}
     for q in gd.queries:
-        if q.query not in _bm25_cache:
-            _bm25_cache[q.query] = bm25.retrieve(q.query, top_k=100, user_id=q.user_id)
+        query_key = (q.user_id, q.query)
+        if query_key not in _bm25_cache:
+            _bm25_cache[query_key] = bm25.retrieve(
+                q.query, top_k=len(all_mems), user_id=q.user_id
+            )
 
-    # Inject into LLMRerankStrategy module-level cache
-    try:
-        import hashlib as _hl
-
-        import benchmark.memory.strategies.llm_rerank_strategy as _lrs
-
-        _corpus_hash = _hl.md5("|".join(sorted(m.id for m in all_mems)).encode()).hexdigest()[:12]
-        _lrs._BM25_CANDIDATE_CACHE[_corpus_hash] = _bm25_cache
-        print(f"  [phase5-fast] BM25 top-100 pre-computed for {len(_bm25_cache)} queries → cache key {_corpus_hash}")
-    except Exception:
-        pass
+    _corpus_hash = _bm25_corpus_fingerprint(all_mems)
+    _BM25_CANDIDATE_CACHE.clear()
+    _BM25_CANDIDATE_CACHE[_corpus_hash] = _bm25_cache
+    print(
+        f"  [phase5-fast] BM25 candidates pre-computed for {len(_bm25_cache)} "
+        f"user/query pairs → corpus snapshot {_corpus_hash[:12]}"
+    )
 
 
 def _run_phase3_fast_sweep(
@@ -2135,18 +2226,16 @@ def _run_phase3_fast_sweep(
     weights: list[float],
     stage: str,
     best_backend: str = "sentence-transformers",
+    evaluation_horizon: int | None = None,
+    test_holdout_fraction: float = 0.0,
+    query_start_fraction: float = 0.0,
+    query_end_fraction: float = 1.0,
 ) -> list[StudyRunResult]:
-    """Fast Phase 3 sweep: compute BM25+embed results ONCE, vary only RRF weight.
+    """Cache per-query retrieval rankings, then vary only the RRF weight.
 
-    Phase 3 sweeps the hybrid BM25/semantic weight for 40 cells. Every cell uses
-    the identical BM25 index and embedding matrix — only the RRF fusion weight
-    changes. Instead of running 40 full pipeline cells, this function:
-      1. Encodes the corpus once (uses INDEX_CACHE if already built)
-      2. Runs BM25 and embedding retrieval ONCE per query
-      3. Applies 40 different RRF weights in a tight Python loop (~0.1ms each)
-      4. Evaluates recall@K, MRR, precision for each weight × memory_type
-
-    Reduces Phase 3 from 40 × ~20s = 800s → ~30s total on this machine.
+    Each query uses the memory snapshot available on its day. Its BM25 and
+    embedding rankings are computed once and reused across the candidate
+    weights, preserving the scenario runner's chronological visibility rules.
     """
     import heapq as _hq
     import statistics as _stats
@@ -2157,6 +2246,7 @@ def _run_phase3_fast_sweep(
     from benchmark.evaluation.ranking import MRREvaluator as _MRREv
     from benchmark.evaluation.recall import RecallEvaluator as _RecallEv
     from benchmark.gold.oracle import GoldOracle as _GoldOracle
+    from benchmark.gold.schema import GoldQuery as _GoldQuery
     from benchmark.memory.interfaces.retrieval_strategy import (
         RetrievalStrategy as _RetrievalStrategy,
     )
@@ -2167,6 +2257,7 @@ def _run_phase3_fast_sweep(
     from benchmark.memory.strategies.embeddings_strategy import (
         EmbeddingsStrategy as _LocalEmbed,
     )
+    from benchmark.scenario.loader import GoldDatasetScenario as _GoldScenario
     if best_backend == "api":
         from benchmark.memory.strategies.api_embeddings_strategy import (
             ApiEmbeddingsStrategy as _Embed,
@@ -2189,13 +2280,39 @@ def _run_phase3_fast_sweep(
         print(f"  [phase3-fast] Failed to load dataset: {_e} — falling back to cell-based sweep")
         return []
 
-    # Build MemoryEvent list from gold dataset
-    all_memories = [
-        _MemEvCls(id=ev.id, user_id=ev.user_id, type=ev.type or _MemTy.EPISODIC,
-            content=ev.content, timestamp=_dt.now(), importance=ev.importance,
-            task_id=ev.task_id)
-        for day in gd.events for ev in day.memory_events
-    ]
+    scenario = _GoldScenario(
+        gd,
+        evaluation_horizon=evaluation_horizon,
+        test_frac=test_holdout_fraction,
+        query_start_fraction=query_start_fraction,
+        query_end_fraction=query_end_fraction,
+    )
+    injectable_memories_by_day: dict[int, list[_MemEvCls]] = {}
+    scored_queries_by_day: dict[int, list[_GoldQuery]] = {}
+    for day in scenario.active_days():
+        if day >= scenario.total_days():
+            continue
+        day_events = scenario.get_events_for_day(day)
+        if day_events is not None:
+            injectable_memories_by_day[day] = [
+                _MemEvCls(
+                    id=event.id,
+                    user_id=event.user_id,
+                    type=event.type or _MemTy.EPISODIC,
+                    content=event.content,
+                    timestamp=_dt.now(),
+                    importance=event.importance,
+                    task_id=event.task_id,
+                )
+                for event in day_events.memory_events
+            ]
+        day_queries = scenario.get_queries_for_day(day)
+        if day_queries:
+            scored_queries_by_day[day] = day_queries
+
+    scored_queries = [query for queries in scored_queries_by_day.values() for query in queries]
+    if not scored_queries:
+        return []
 
     # Shared strategy instances; the corpus is indexed per memory type inside
     # the loop below. Both index caches are keyed by corpus hash, so the broad
@@ -2210,7 +2327,7 @@ def _run_phase3_fast_sweep(
 
     if local_embed_strat is not None:
         # Pre-warm local query embeddings in one batch call.
-        unique_queries = list({q.query for q in gd.queries})
+        unique_queries = list({query.query for query in scored_queries})
         try:
             local_embed_strat.encode_batch(unique_queries)
             for q_text in unique_queries:
@@ -2229,39 +2346,60 @@ def _run_phase3_fast_sweep(
     _recall_ev = _RecallEv(top_k=10)
     _mrr_ev = _MRREv(top_k=10)
     _prec_ev = _PrecEv(top_k=10)
+    dataset_memory_types = {
+        event.type or _MemTy.EPISODIC
+        for day_events in gd.events
+        for event in day_events.memory_events
+    }
 
     for mem_type in memory_types:
         _accepted = _ACCEPTED.get(mem_type, {_MemTy.EPISODIC})
-        type_mems = [m for m in all_memories if m.type in _accepted]
-        if not type_mems:
+        if not dataset_memory_types.intersection(_accepted):
             continue
 
-        # Index only this memory type's corpus, matching how every other phase
-        # scopes retrieval to the cell's store. Indexing the full pool here
-        # would make the three memory_type rows one identical measurement.
-        bm25_strat.index(type_mems)
-        embed_strat.index(type_mems)
+        # Rebuild the retriever view at each query day. This mirrors the scenario
+        # runner: inject that day's eligible events first, then score only that
+        # day's validation queries against memories available so far.
+        ranked_queries: list[
+            tuple[
+                _GoldQuery,
+                list[tuple[str, float]],
+                list[tuple[str, float]],
+            ]
+        ] = []
+        active_memories: list[_MemEvCls] = []
+        for day in scenario.active_days():
+            if day >= scenario.total_days():
+                continue
+            active_memories.extend(injectable_memories_by_day.get(day, []))
+            day_queries = scored_queries_by_day.get(day, [])
+            if not day_queries:
+                continue
 
-        # Build per-query pre-fetched ranked lists (BM25 + embed)
-        bm25_cache: dict[str, list[tuple[str, float]]] = {}
-        embed_cache: dict[str, list[tuple[str, float]]] = {}
-        for query in gd.queries:
-            uid = query.user_id
-            q_text = query.query
-            if q_text not in bm25_cache:
-                bm25_cache[q_text] = bm25_strat.retrieve(q_text, SUB_K, user_id=uid)
-                embed_cache[q_text] = embed_strat.retrieve(q_text, SUB_K, user_id=uid)
+            day_type_memories = [memory for memory in active_memories if memory.type in _accepted]
+            if day_type_memories:
+                bm25_strat.index(day_type_memories)
+                embed_strat.index(day_type_memories)
+
+            for query in day_queries:
+                if day_type_memories:
+                    bm25_ranked = bm25_strat.retrieve(
+                        query.query, SUB_K, user_id=query.user_id
+                    )
+                    embed_ranked = embed_strat.retrieve(
+                        query.query, SUB_K, user_id=query.user_id
+                    )
+                else:
+                    bm25_ranked = []
+                    embed_ranked = []
+                ranked_queries.append((query, bm25_ranked, embed_ranked))
 
         for bm25_w in weights:
             per_query_recalls, per_query_mrrs, per_query_precs = [], [], []
             per_query_p1s: list[float] = []
             rrf_latencies_ms: list[float] = []
-            for query in gd.queries:
-                q_text = query.query
+            for query, bm25_ranked, embed_ranked in ranked_queries:
                 gold_ids = set(query.expected.memory_ids)
-
-                bm25_ranked = bm25_cache.get(q_text, [])
-                embed_ranked = embed_cache.get(q_text, [])
 
                 _t0 = time.perf_counter()
                 # RRF fusion with this weight
@@ -2309,9 +2447,9 @@ def _run_phase3_fast_sweep(
                 ndcg=0.0,
                 precision_at_1=round(_stats.mean(per_query_p1s), 4) if per_query_p1s else 0.0,
                 contamination_rate=round(1 - precision_k, 4),
-                # total_queries identifies the dataset downstream (generate_reports.py
-                # maps query count → dataset name) — must reflect the full query set.
-                total_queries=len(gd.queries),
+                # Record the queries actually evaluated; dataset attribution comes
+                # from the explicit dataset_name column added by StudyAggregator.
+                total_queries=len(ranked_queries),
                 correct_recalls=sum(1 for rec in per_query_recalls if rec > 0),
                 duration_seconds=round(sum(rrf_latencies_ms) / 1000.0, 3),
                 platform=sys.platform,
@@ -2336,6 +2474,9 @@ def _run_phase3_two_stage(
     best_backend: str,
     gold_path: Path,
     evaluation_horizon: int,
+    test_holdout_fraction: float = 0.0,
+    query_start_fraction: float = 0.0,
+    query_end_fraction: float = 1.0,
 ) -> list[StudyRunResult]:
     """Phase 3: broad BM25-weight sweep (0.0…1.0 step 0.1) → fine zoom.
 
@@ -2348,10 +2489,9 @@ def _run_phase3_two_stage(
     _mem_types = expander._mem_types if hasattr(expander, "_mem_types") else ["episodic", "semantic", "preference"]
 
     # ── Fast-path: "compute once, vary weight" ───────────────────────────────
-    # BM25 and embedding results are IDENTICAL across all Phase 3 cells (same
-    # corpus, same queries). Only the RRF weight changes. Pre-compute ranked
-    # lists once, then apply 40 different weights in a tight loop.
-    # This reduces Phase 3 from 40 × ~20s = 800s to ~30s on this machine.
+    # For each memory type and query-day snapshot, BM25 and embedding rankings
+    # are shared across candidate weights; only RRF fusion changes. Retrieval
+    # still observes the scenario's day-by-day memory availability.
     _broad_weights = [round(i * 0.1, 1) for i in range(11)]   # 0.0..1.0 step 0.1
     _fast_broad = _run_phase3_fast_sweep(
         best_embed,
@@ -2360,6 +2500,10 @@ def _run_phase3_two_stage(
         _broad_weights,
         "broad",
         best_backend=best_backend,
+        evaluation_horizon=evaluation_horizon,
+        test_holdout_fraction=test_holdout_fraction,
+        query_start_fraction=query_start_fraction,
+        query_end_fraction=query_end_fraction,
     )
     if _fast_broad:
         all_results.extend(_fast_broad)
@@ -2393,6 +2537,10 @@ def _run_phase3_two_stage(
             _fine_weights,
             "fine",
             best_backend=best_backend,
+            evaluation_horizon=evaluation_horizon,
+            test_holdout_fraction=test_holdout_fraction,
+            query_start_fraction=query_start_fraction,
+            query_end_fraction=query_end_fraction,
         )
         if _fast_fine:
             all_results.extend(_fast_fine)

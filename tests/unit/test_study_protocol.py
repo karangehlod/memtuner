@@ -40,6 +40,328 @@ def _study_result(
     )
 
 
+def _preflight_dataset():
+    from benchmark.gold.schema import (
+        GoldDataset,
+        GoldDayEvents,
+        GoldExpectedResult,
+        GoldMemoryEvent,
+        GoldQuery,
+    )
+
+    events = []
+    queries = []
+    for day in range(40):
+        memory_id = f"memory-{day}"
+        events.append(
+            GoldDayEvents(
+                day=day,
+                memory_events=[
+                    GoldMemoryEvent(
+                        id=memory_id,
+                        type="episodic",
+                        content=f"Memory passage for day {day} with unique facts.",
+                        importance=0.5,
+                        task_id=f"task-{day}",
+                    )
+                ],
+            )
+        )
+        queries.append(
+            GoldQuery(
+                day=day,
+                query=f"Question about event day {day}?",
+                task_id=f"task-{day}",
+                expected=GoldExpectedResult(memory_ids=[f"memory-{max(0, day - 8)}"]),
+                gold_answer=f"Answer for day {day}" if day not in (8, 9) else None,
+            )
+        )
+
+    return GoldDataset(
+        scenario="preflight-test",
+        description="A synthetic dataset for study preflight tests.",
+        events=events,
+        queries=queries,
+    )
+
+
+def _run_study_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    dataset,
+    *,
+    allow_small_sample: bool,
+):
+    import benchmark.evaluation.leakage_checker as leakage_module
+    import benchmark.gold.oracle as oracle_module
+    import benchmark.workload.study_aggregator as aggregator_module
+    import benchmark.workload.study_scheduler as scheduler_module
+    import scripts.study_runner as runner_module
+
+    captured = {"leakage": None, "run_metadata": None, "report_written": False}
+
+    class FakeGoldOracle:
+        def load_dataset(self, *_args, **_kwargs):
+            return dataset
+
+    class FakeLeakageChecker:
+        def __init__(self, **_kwargs):
+            pass
+
+        def check(self, queries, memories):
+            captured["leakage"] = (list(queries), dict(memories))
+            return SimpleNamespace(
+                is_clean=True,
+                leaked_count=0,
+                total_queries=len(queries),
+                leakage_rate=0.0,
+            )
+
+    class FakeAggregator:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def study_summary(self):
+            return {"recommendations": {}}
+
+        def best_configuration_by_mean(self):
+            return None
+
+    class FakeReporter:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def write_all(self, *_args, **kwargs):
+            captured["report_written"] = True
+            captured["run_metadata"] = kwargs["run_metadata"]
+            return {}
+
+    class FakeScheduler:
+        def __init__(self, **_kwargs):
+            pass
+
+    dataset_path = tmp_path / "gold.json"
+    dataset_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(oracle_module, "GoldOracle", FakeGoldOracle)
+    monkeypatch.setattr(aggregator_module, "StudyAggregator", FakeAggregator)
+    monkeypatch.setattr(aggregator_module, "StudyReporter", FakeReporter)
+    monkeypatch.setattr(scheduler_module, "StudyScheduler", FakeScheduler)
+    monkeypatch.setattr(leakage_module, "LeakageChecker", FakeLeakageChecker)
+    monkeypatch.setattr(runner_module, "_detect_memory_types", lambda *_args: ["episodic"])
+    monkeypatch.setattr(runner_module, "_print_summary", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner_module, "_write_leaderboards_json", lambda *_args: None)
+    monkeypatch.setattr(runner_module, "_trigger_report_generation", lambda *_args: None)
+    monkeypatch.setenv("BENCHMARK_JUDGE_MODEL", "qwen-local")
+    monkeypatch.setenv("BENCHMARK_JUDGE_BASE_URL", "http://localhost:18180/v1")
+
+    args = SimpleNamespace(
+        workload=None,
+        evaluation_horizon=10,
+        workers=1,
+        output_dir=str(tmp_path),
+        leakage_policy="warn",
+        memory_types=["episodic"],
+        _yaml_local_models=[],
+        _yaml_api_models=[],
+        _yaml_rerankers=["none"],
+        _yaml_skip_models=[],
+        skip_models=[],
+        only_models=[],
+        skip_rerankers=[],
+        seeds=None,
+        seed=42,
+        test_holdout_fraction=0.2,
+        final_test_holdout_fraction=0.0,
+        ollama_url="http://localhost:18180/v1",
+        judge_model="qwen-local",
+        early_stop_patience=3,
+        no_plots=True,
+        allow_small_sample=allow_small_sample,
+    )
+    result = runner_module._run_single_dataset(
+        args,
+        dataset_path,
+        phases=[],
+        project_root=str(tmp_path),
+        run_id="preflight-test",
+        output_dir=tmp_path,
+    )
+    return result, captured
+
+
+def _reranker_cache_dataset(query_users: tuple[str, ...]):
+    from benchmark.gold.schema import (
+        GoldDataset,
+        GoldDayEvents,
+        GoldExpectedResult,
+        GoldMemoryEvent,
+        GoldQuery,
+    )
+    from benchmark.models.memory_event import MemoryType
+
+    memories = [
+        GoldMemoryEvent(
+            id=f"{user_id}-memory-{index}",
+            user_id=user_id,
+            type=MemoryType.EPISODIC,
+            content=(
+                f"orchid clue for {user_id} number {index}"
+                if index < 2
+                else f"ordinary record for {user_id} number {index}"
+            ),
+            importance=0.5,
+            task_id=f"task-{user_id}-{index}",
+        )
+        for user_id in ("u1", "u2")
+        for index in range(5)
+    ]
+    queries = [
+        GoldQuery(
+            day=0,
+            query="orchid",
+            task_id=f"query-{user_id}",
+            user_id=user_id,
+            expected=GoldExpectedResult(memory_ids=[f"{user_id}-memory-0"]),
+        )
+        for user_id in query_users
+    ]
+    return GoldDataset(
+        scenario="reranker-cache-test",
+        description="Synthetic data for reranker cache isolation tests.",
+        user_ids=["u1", "u2"],
+        events=[GoldDayEvents(day=0, memory_events=memories)],
+        queries=queries,
+    )
+
+
+def _precompute_reranker_candidates(monkeypatch, dataset) -> None:
+    import benchmark.memory.strategies.llm_rerank_strategy as rerank_module
+    from benchmark.gold.oracle import GoldOracle
+    from scripts.study_runner import _inject_bm25_candidate_cache
+
+    monkeypatch.setattr(rerank_module, "_BM25_CANDIDATE_CACHE", {})
+    monkeypatch.setattr(
+        GoldOracle,
+        "load_dataset",
+        lambda _self, *_args, **_kwargs: dataset,
+    )
+    _inject_bm25_candidate_cache([], "synthetic-gold.json", evaluation_horizon=1)
+
+
+@pytest.mark.unit
+def test_phase5_precompute_error_does_not_print_dataset_content(monkeypatch, capsys):
+    from benchmark.gold.oracle import GoldOracle
+    from scripts.study_runner import _inject_bm25_candidate_cache
+
+    def raise_dataset_error(*_args, **_kwargs):
+        raise ValueError("private memory content")
+
+    monkeypatch.setattr(GoldOracle, "load_dataset", raise_dataset_error)
+
+    _inject_bm25_candidate_cache([], "synthetic-gold.json", evaluation_horizon=1)
+
+    output = capsys.readouterr().out
+    assert "ValueError" in output
+    assert "private memory content" not in output
+
+
+@pytest.mark.unit
+def test_phase5_candidate_cache_keeps_duplicate_queries_user_scoped(monkeypatch):
+    from datetime import datetime
+
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+    from benchmark.models.memory_event import MemoryEvent
+
+    dataset = _reranker_cache_dataset(("u1", "u2"))
+    _precompute_reranker_candidates(monkeypatch, dataset)
+    memories = [
+        MemoryEvent(
+            id=event.id,
+            user_id=event.user_id,
+            type=event.type,
+            content=event.content,
+            timestamp=datetime.now(),
+            importance=event.importance,
+            task_id=event.task_id,
+        )
+        for event in dataset.events[0].memory_events
+    ]
+    strategy = LLMRerankStrategy(
+        reranker_strategy="api",
+        model_name="test-reranker",
+        api_provider_order=["ollama"],
+        ollama_base_url="http://127.0.0.1:9",
+    )
+    strategy.index(memories)
+    provider_documents = []
+    monkeypatch.setattr(
+        strategy,
+        "_request_rerank_scores",
+        lambda _query, documents: (
+            provider_documents.extend(documents) or [1.0] * len(documents)
+        ),
+    )
+
+    try:
+        results = strategy.retrieve("orchid", top_k=10, user_id="u2")
+    finally:
+        if strategy._client is not None:
+            strategy._client.close()
+
+    assert results
+    assert all(memory_id.startswith("u2-") for memory_id, _ in results)
+    assert provider_documents
+    assert all("for u2" in document for document in provider_documents)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("clear_before_reindex", [False, True])
+def test_phase5_candidate_cache_is_refreshed_after_corpus_changes(
+    monkeypatch, clear_before_reindex
+):
+    from datetime import datetime
+
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+    from benchmark.models.memory_event import MemoryEvent, MemoryType
+
+    dataset = _reranker_cache_dataset(("u2",))
+    _precompute_reranker_candidates(monkeypatch, dataset)
+    memories = [
+        MemoryEvent(
+            id=event.id,
+            user_id=event.user_id,
+            type=event.type,
+            content=event.content,
+            timestamp=datetime.now(),
+            importance=event.importance,
+            task_id=event.task_id,
+        )
+        for event in dataset.events[0].memory_events
+    ]
+    strategy = LLMRerankStrategy()
+    strategy.index(memories)
+    assert strategy.retrieve("orchid", top_k=10, user_id="u2")
+
+    updated_memories = memories + [
+        MemoryEvent(
+            id="u2-new-memory",
+            user_id="u2",
+            type=MemoryType.EPISODIC,
+            content="orchid clue for user u2 added after indexing",
+            timestamp=datetime.now(),
+            importance=0.5,
+            task_id="task-u2-new",
+        )
+    ]
+    if clear_before_reindex:
+        strategy.clear()
+    strategy.index(updated_memories)
+
+    results = strategy.retrieve("orchid", top_k=10, user_id="u2")
+
+    assert "u2-new-memory" in {memory_id for memory_id, _ in results}
+
+
 @pytest.mark.unit
 def test_evaluated_temporal_zero_keeps_its_composite_weight() -> None:
     result = MatrixRunResult(
@@ -139,6 +461,128 @@ def test_benchmark_aggregate_uses_only_temporal_applicable_queries() -> None:
 
     assert aggregate["aggregate_temporal_accuracy"] == pytest.approx(0.5)
     assert aggregate["aggregate_temporal_query_count"] == 2
+
+
+@pytest.mark.unit
+def test_composer_honors_configured_evaluation_horizon() -> None:
+    from benchmark.application.composer import BenchmarkComposer
+
+    config = SimpleNamespace(benchmark=SimpleNamespace(evaluation_horizon=10))
+    dataset = SimpleNamespace(
+        events=[SimpleNamespace(day=39)],
+        queries=[SimpleNamespace(day=39)],
+    )
+
+    assert BenchmarkComposer()._compute_effective_horizon(config, dataset) == 10
+
+
+@pytest.mark.unit
+def test_runner_rejects_small_scored_validation_window_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    capsys,
+) -> None:
+    result, captured = _run_study_preflight(
+        monkeypatch,
+        tmp_path,
+        _preflight_dataset(),
+        allow_small_sample=False,
+    )
+
+    output = capsys.readouterr()
+    assert result is None
+    assert not captured["report_written"]
+    assert "only 2 scored validation queries" in output.err
+
+
+@pytest.mark.unit
+def test_smoke_override_still_rejects_zero_scored_queries(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    capsys,
+) -> None:
+    dataset = _preflight_dataset().model_copy(update={"queries": []})
+    result, captured = _run_study_preflight(
+        monkeypatch,
+        tmp_path,
+        dataset,
+        allow_small_sample=True,
+    )
+
+    output = capsys.readouterr()
+    assert result is None
+    assert captured["leakage"] is None
+    assert not captured["report_written"]
+    assert "no scored queries" in output.err
+
+
+@pytest.mark.unit
+def test_smoke_override_reports_scored_leakage_and_judge_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    result, captured = _run_study_preflight(
+        monkeypatch,
+        tmp_path,
+        _preflight_dataset(),
+        allow_small_sample=True,
+    )
+
+    assert result is None
+    assert captured["report_written"]
+    assert captured["leakage"] == (
+        ["Question about event day 8?", "Question about event day 9?"],
+        {
+            f"memory-{day}": f"Memory passage for day {day} with unique facts."
+            for day in range(8)
+        },
+    )
+    metadata = captured["run_metadata"]
+    assert metadata["evaluation"]["requested_horizon"] == 10
+    assert metadata["evaluation"]["effective_horizon"] == 10
+    assert metadata["evaluation"]["scored_query_count"] == 2
+    assert metadata["evaluation"]["sample_adequacy"] == "smoke_override"
+    assert metadata["leakage"]["total_queries"] == 2
+    assert metadata["leakage"]["total_memories"] == 8
+    assert metadata["evaluation"]["judge_coverage"] == {
+        "configured": True,
+        "scored_queries": 2,
+        "queries_with_gold_answer": 0,
+        "coverage": 0.0,
+        "status": "no_gold_answers",
+        "observed_judge_query_evaluations": 0,
+    }
+
+
+@pytest.mark.unit
+def test_judge_coverage_counts_answers_only_for_scored_queries(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    dataset = _preflight_dataset()
+    dataset = dataset.model_copy(
+        update={
+            "queries": [
+                query.model_copy(update={"gold_answer": "Expected answer"})
+                if query.day == 8
+                else query
+                for query in dataset.queries
+            ]
+        }
+    )
+
+    _, captured = _run_study_preflight(
+        monkeypatch,
+        tmp_path,
+        dataset,
+        allow_small_sample=True,
+    )
+
+    coverage = captured["run_metadata"]["evaluation"]["judge_coverage"]
+    assert coverage["scored_queries"] == 2
+    assert coverage["queries_with_gold_answer"] == 1
+    assert coverage["coverage"] == 0.5
+    assert coverage["status"] == "partial_coverage"
 
 
 @pytest.mark.unit
@@ -288,9 +732,10 @@ def test_phase3_fast_sweep_uses_selected_api_embedding_backend(
     from scripts.study_runner import _run_phase3_fast_sweep
 
     dataset = SimpleNamespace(
-        events=[SimpleNamespace(memory_events=[sample_memory_event])],
+        events=[SimpleNamespace(day=0, memory_events=[sample_memory_event])],
         queries=[
             SimpleNamespace(
+                day=0,
                 query="Which memory is relevant?",
                 user_id=sample_memory_event.user_id,
                 expected=SimpleNamespace(memory_ids=[sample_memory_event.id]),
@@ -339,6 +784,147 @@ def test_phase3_fast_sweep_uses_selected_api_embedding_backend(
     assert len(results) == 1
     assert results[0].embedding_backend == "api"
     assert RecordingApiEmbeddingsStrategy.instances[0].model_name == "bge-m3"
+
+
+@pytest.mark.unit
+def test_phase3_fast_sweep_uses_validation_queries_and_day_available_memories(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    import benchmark.gold.oracle as oracle_module
+    import benchmark.memory.strategies.api_embeddings_strategy as api_embeddings
+    import benchmark.memory.strategies.bm25_strategy as bm25_module
+    from benchmark.gold.schema import (
+        GoldDataset,
+        GoldDayEvents,
+        GoldExpectedResult,
+        GoldMemoryEvent,
+        GoldQuery,
+    )
+    from benchmark.workload.study_matrix import StudyExpander
+    from scripts.study_runner import _run_phase3_two_stage
+
+    events = []
+    queries = []
+    for day in range(6):
+        memory_id = f"memory-{day}"
+        events.append(
+            GoldDayEvents(
+                day=day,
+                memory_events=[
+                    GoldMemoryEvent(
+                        id=memory_id,
+                        type="semantic" if day == 5 else "episodic",
+                        content=f"Day {day} fact",
+                        importance=0.5,
+                        task_id=f"task-{day}",
+                    )
+                ],
+            )
+        )
+        queries.append(
+            GoldQuery(
+                day=day,
+                query=f"query day {day}",
+                task_id=f"task-{day}",
+                expected=GoldExpectedResult(memory_ids=[memory_id]),
+            )
+        )
+    dataset = GoldDataset(
+        scenario="phase3-fast-sweep-test",
+        description="Chronological fast-sweep regression dataset.",
+        events=events,
+        queries=queries,
+    )
+    monkeypatch.setattr(
+        oracle_module.GoldOracle,
+        "load_dataset",
+        lambda self, *_args, **_kwargs: dataset,
+    )
+
+    class RecordingRetrievalStrategy:
+        instances = []
+
+        def __init__(self, model_name: str = "") -> None:
+            self.model_name = model_name
+            self.memories = []
+            self.query_memories = {}
+            self.instances.append(self)
+
+        def index(self, memories) -> None:
+            self.memories = list(memories)
+
+        def retrieve(self, query, top_k=5, user_id=None):
+            self.query_memories[query] = tuple(memory.id for memory in self.memories)
+            return [
+                (memory.id, 1.0)
+                for memory in self.memories
+                if user_id is None or memory.user_id == user_id
+            ][:top_k]
+
+    monkeypatch.setattr(bm25_module, "BM25Strategy", RecordingRetrievalStrategy)
+    monkeypatch.setattr(
+        api_embeddings,
+        "ApiEmbeddingsStrategy",
+        RecordingRetrievalStrategy,
+    )
+    expander = StudyExpander(
+        memory_types=["episodic", "semantic"],
+        test_holdout_fraction=1 / 6,
+        query_start_fraction=1 / 6,
+        query_end_fraction=4 / 6,
+    )
+
+    results = _run_phase3_two_stage(
+        expander,
+        scheduler=None,
+        best_embed="test-embedding",
+        best_backend="api",
+        gold_path=tmp_path / "dataset.json",
+        evaluation_horizon=6,
+        test_holdout_fraction=1 / 6,
+        query_start_fraction=1 / 6,
+        query_end_fraction=4 / 6,
+    )
+
+    expected_query_memories = {
+        "query day 1": ("memory-0", "memory-1"),
+        "query day 2": ("memory-0", "memory-1", "memory-2"),
+        "query day 3": ("memory-0", "memory-1", "memory-2", "memory-3"),
+    }
+    assert results
+    assert all(result.total_queries == 3 for result in results)
+    semantic_results = [result for result in results if result.memory_type == "semantic"]
+    assert semantic_results
+    assert all(result.recall_at_k == 0.0 for result in semantic_results)
+    assert RecordingRetrievalStrategy.instances
+    for strategy in RecordingRetrievalStrategy.instances:
+        assert strategy.query_memories == expected_query_memories
+
+    import scripts.generate_reports as generate_reports
+    from benchmark.workload.study_aggregator import StudyAggregator
+
+    monkeypatch.setattr(
+        generate_reports,
+        "DATASET_MAP",
+        {3: "UnrelatedDataset", 470: "LongMemEval"},
+    )
+    rows = StudyAggregator(results, dataset_name="LongMemEval_oracle_gold").build_grid_table()
+    assert rows[0]["total_queries"] == 3
+    assert generate_reports._resolve_dataset_name(rows[0]) == "LongMemEval"
+
+
+@pytest.mark.unit
+def test_report_uses_explicit_dataset_name_when_query_count_is_a_partial_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.generate_reports as generate_reports
+
+    monkeypatch.setattr(generate_reports, "DATASET_MAP", {3: "UnrelatedDataset"})
+
+    assert generate_reports._resolve_dataset_name(
+        {"total_queries": "3", "dataset_name": "LongMemEval"}
+    ) == "LongMemEval"
 
 
 @pytest.mark.unit
@@ -406,7 +992,7 @@ def test_phase4_uses_a_coherent_successful_phase_configuration(
 
     class FakeGoldOracle:
         def load_dataset(self, *_args, **_kwargs):
-            return SimpleNamespace(queries=[], events=[])
+            return _preflight_dataset()
 
     def run_phase3(*_args, **_kwargs):
         return [phase3_result]
@@ -468,6 +1054,7 @@ def test_phase4_uses_a_coherent_successful_phase_configuration(
         seed=42,
         test_holdout_fraction=0.0,
         final_test_holdout_fraction=0.0,
+        allow_small_sample=True,
         ollama_url="",
         early_stop_patience=3,
         no_plots=True,

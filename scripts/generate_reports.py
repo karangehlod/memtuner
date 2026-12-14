@@ -67,19 +67,12 @@ def _resolve_dataset_name(row: _Cell) -> str:
     """Canonical dataset name for one grid row.
 
     Preference order:
-      1. query-count map — measurement-derived and canonical;
-      2. the row's explicit dataset_name column (newer grid CSVs record it),
-         canonicalized by case-insensitive containment so a gold-file stem
-         like 'longmemeval_oracle_gold' groups with 'LongMemEval';
+      1. the row's explicit dataset_name column, canonicalized by case-insensitive
+         containment so a gold-file stem like 'longmemeval_oracle_gold' groups
+         with 'LongMemEval';
+      2. query-count map for older CSVs without explicit dataset metadata;
       3. unknown_<nq> (backfilled per study later when possible).
     """
-    try:
-        nq = int(float(row.get("total_queries") or 0))
-    except (TypeError, ValueError):
-        nq = 0
-    if nq in DATASET_MAP:
-        return DATASET_MAP[nq]
-
     explicit = (row.get("dataset_name") or "").strip()
     if explicit and not explicit.startswith("unknown"):
         low = explicit.lower()
@@ -87,6 +80,13 @@ def _resolve_dataset_name(row: _Cell) -> str:
             if canon.lower() in low or low in canon.lower():
                 return canon
         return explicit
+
+    try:
+        nq = int(float(row.get("total_queries") or 0))
+    except (TypeError, ValueError):
+        nq = 0
+    if nq in DATASET_MAP:
+        return DATASET_MAP[nq]
 
     return f"unknown_{nq}"
 

@@ -1,13 +1,15 @@
 name: Release
 
-# Triggers on any version tag push (v1.2.3 format).
-# - New tag (v0.2.0 when v0.1.0 already exists) → creates a new GitHub Release + new PyPI version.
-# - Re-pushed existing tag (v0.1.0 again after a hotfix) → overwrites the existing GitHub Release
-#   with updated binaries; PyPI upload skips cleanly if version already exists.
+# Triggers on version tag pushes (v1.2.3 format). This workflow rejects forced tag updates
+# and already-published versions; repository rulesets must also prevent tag deletion/reuse.
 on:
   push:
     tags:
       - "v*.*.*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -15,11 +17,38 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      contents: write   # create / update GitHub Release
+      contents: write   # create GitHub Release
       id-token: write   # OIDC trusted publishing to PyPI (no API token needed)
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Reject tag rewrites and existing GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCED_PUSH: ${{ github.event.forced }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORCED_PUSH" == "true" ]]; then
+            echo "ERROR: Version tags cannot be moved. Publish the fix under a new version."
+            exit 1
+          fi
+
+          status=$(curl --silent --show-error --connect-timeout 10 --max-time 30 \
+            --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
+          if [[ "$status" == "200" ]]; then
+            echo "ERROR: Release $RELEASE_TAG already exists; publish a new version instead."
+            exit 1
+          fi
+          if [[ "$status" != "404" ]]; then
+            echo "ERROR: Could not verify release uniqueness (GitHub API HTTP $status)."
+            exit 1
+          fi
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v7
@@ -47,21 +76,36 @@ jobs:
           if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
             echo ""
             echo "ERROR: pyproject.toml says $PKG_VERSION but the tag is v$TAG_VERSION."
-            echo "Fix: update version = \"$TAG_VERSION\" in pyproject.toml and re-push the tag."
+            echo "Fix: update version = \"$TAG_VERSION\" in pyproject.toml and push a new matching version tag."
             exit 1
           fi
 
-      - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: dist/*
-          generate_release_notes: true
-          # Existing releases for this tag have their assets updated automatically.
+      - name: Verify PyPI version is unpublished
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          status=$(curl --silent --show-error --connect-timeout 10 --max-time 30 \
+            --output /dev/null --write-out '%{http_code}' \
+            "https://pypi.org/pypi/memtuner/$version/json")
+          if [[ "$status" == "200" ]]; then
+            echo "ERROR: memtuner $version already exists on PyPI; publish a new version."
+            exit 1
+          fi
+          if [[ "$status" != "404" ]]; then
+            echo "ERROR: Could not verify PyPI version uniqueness (HTTP $status)."
+            exit 1
+          fi
 
       - name: Publish to PyPI (OIDC trusted publishing)
-        # Skips gracefully when the version is already on PyPI (re-release of same tag).
         # Requires a PyPI Trusted Publisher entry pointing at this repo + environment.
         # One-time setup: https://docs.pypi.org/trusted-publishers/adding-a-publisher/
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          skip-existing: true
+          skip-existing: false
+
+      - name: Create immutable GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag

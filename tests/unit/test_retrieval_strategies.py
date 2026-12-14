@@ -640,6 +640,183 @@ def test_crossencoder_rerank_passes_tuple_pairs(monkeypatch):
 
 
 @pytest.mark.unit
+def test_crossencoder_rerank_handles_extreme_logits(monkeypatch):
+    from benchmark.memory.strategies import llm_rerank_strategy
+
+    class StubCrossEncoder:
+        def predict(self, pairs, **kwargs):
+            return np.array([-1000.0, 1000.0])
+
+    monkeypatch.setattr(
+        llm_rerank_strategy, "_get_crossencoder", lambda _model_name: StubCrossEncoder()
+    )
+    strategy = llm_rerank_strategy.LLMRerankStrategy(model_name="test-model")
+    memories = [
+        _make_memory("M-001", "First candidate"),
+        _make_memory("M-002", "Second candidate"),
+    ]
+    strategy._memories.update({memory.id: memory for memory in memories})
+
+    results = strategy._crossencoder_rerank(
+        "query", [("M-001", 0.5), ("M-002", 0.5)]
+    )
+
+    assert [memory_id for memory_id, _ in results] == ["M-001", "M-002"]
+    assert [score for _, score in results] == pytest.approx([0.15, 0.85])
+
+
+@pytest.mark.unit
+def test_crossencoder_rerank_rejects_score_count_mismatch(monkeypatch):
+    from benchmark.memory.strategies import llm_rerank_strategy
+
+    class StubCrossEncoder:
+        def predict(self, pairs, **kwargs):
+            return np.array([0.2])
+
+    monkeypatch.setattr(
+        llm_rerank_strategy, "_get_crossencoder", lambda _model_name: StubCrossEncoder()
+    )
+    strategy = llm_rerank_strategy.LLMRerankStrategy(model_name="test-model")
+    memories = [
+        _make_memory("M-001", "First candidate"),
+        _make_memory("M-002", "Second candidate"),
+    ]
+    strategy._memories.update({memory.id: memory for memory in memories})
+
+    with pytest.raises(RuntimeError, match="expected 2 scores"):
+        strategy._crossencoder_rerank(
+            "query", [("M-001", 0.5), ("M-002", 0.5)]
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("reranker_top_n", "top_k", "expected_candidate_count"),
+    [(0, 5, 101), (20, 5, 20), (3, 5, 3)],
+)
+def test_reranker_candidate_depth_honors_configured_limit(
+    monkeypatch, reranker_top_n, top_k, expected_candidate_count
+):
+    from benchmark.memory.strategies import llm_rerank_strategy
+
+    monkeypatch.setattr(llm_rerank_strategy, "_BM25_CANDIDATE_CACHE", {})
+    strategy = llm_rerank_strategy.LLMRerankStrategy(
+        reranker_strategy="local_overlap",
+        reranker_top_n=reranker_top_n,
+    )
+    memories = [
+        _make_memory(f"needle-{index:03d}", f"needle relevant candidate {index}")
+        for index in range(101)
+    ] + [
+        _make_memory(f"other-{index:03d}", f"unrelated document {index}")
+        for index in range(104)
+    ]
+    strategy.index(memories)
+    observed_candidate_counts = []
+    monkeypatch.setattr(
+        strategy,
+        "_local_rerank",
+        lambda _query, candidates: (observed_candidate_counts.append(len(candidates)) or candidates),
+    )
+
+    strategy.retrieve("needle", top_k=top_k, user_id="u1")
+
+    assert observed_candidate_counts == [expected_candidate_count]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "response_data",
+    [
+        {"data": [{"index": 0, "score": 0.2}]},
+        {"data": [{"index": 0, "score": 0.2}, {"index": 0, "score": 0.8}]},
+        {"data": [{"score": 0.2}, {"index": 1, "score": 0.8}]},
+        {"data": [{"index": 0}, {"index": 1, "score": 0.8}]},
+        {"data": [{"index": 0, "score": 0.2}, {"index": 2, "score": 0.8}]},
+        {"results": [{"index": 0, "relevance_score": float("nan")},
+                     {"index": 1, "relevance_score": 0.8}]},
+        {"results": [{"index": 0, "relevance_score": 0.2},
+                     {"index": 1, "relevance_score": float("inf")}]},
+        [{"score": 0.2}],
+    ],
+)
+def test_ollama_rerank_rejects_invalid_or_incomplete_scores(monkeypatch, response_data):
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+
+    class StubResponse:
+        def json(self):
+            return response_data
+
+    strategy = LLMRerankStrategy()
+    monkeypatch.setattr(strategy, "_post_with_retry", lambda _endpoint, _payload: StubResponse())
+
+    with pytest.raises(RuntimeError, match="reranker response"):
+        strategy._request_ollama_rerank_scores("query", ["first", "second"])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "response_data",
+    [
+        [0.2],
+        {"scores": [0.2, float("nan")]},
+    ],
+)
+def test_hf_rerank_rejects_invalid_or_incomplete_scores(monkeypatch, response_data):
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+
+    class StubResponse:
+        def json(self):
+            return response_data
+
+    strategy = LLMRerankStrategy()
+    monkeypatch.setattr(strategy, "_post_with_retry", lambda _endpoint, _payload: StubResponse())
+
+    with pytest.raises(RuntimeError, match="reranker response"):
+        strategy._request_hf_rerank_scores("query", ["first", "second"])
+
+
+@pytest.mark.unit
+def test_api_rerank_rejects_score_count_mismatch(monkeypatch):
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+
+    strategy = LLMRerankStrategy()
+    strategy._model_name = "test-model"
+    strategy._client = object()
+    memories = [
+        _make_memory("M-001", "First candidate"),
+        _make_memory("M-002", "Second candidate"),
+    ]
+    strategy._memories.update({memory.id: memory for memory in memories})
+    monkeypatch.setattr(strategy, "_request_rerank_scores", lambda _query, _docs: [0.5])
+
+    with pytest.raises(RuntimeError, match="expected 2 scores"):
+        strategy._api_rerank("query", [("M-001", 0.5), ("M-002", 0.5)])
+
+
+@pytest.mark.unit
+def test_api_rerank_keeps_scores_aligned_with_documents(monkeypatch):
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+
+    strategy = LLMRerankStrategy()
+    strategy._model_name = "test-model"
+    strategy._client = object()
+    memories = [
+        _make_memory("M-001", "First candidate"),
+        _make_memory("M-002", "Second candidate"),
+    ]
+    strategy._memories.update({memory.id: memory for memory in memories})
+    monkeypatch.setattr(
+        strategy, "_request_rerank_scores", lambda _query, _docs: [0.2, 0.9]
+    )
+
+    results = strategy._api_rerank("query", [("M-001", 0.5), ("M-002", 0.5)])
+
+    assert [memory_id for memory_id, _ in results] == ["M-001", "M-002"]
+    assert [score for _, score in results] == pytest.approx([0.395, 0.64])
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("provider", ["hf_inference", "ollama"])
 def test_build_client_rejects_provider_without_base_url(provider):
     from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
@@ -649,3 +826,36 @@ def test_build_client_rejects_provider_without_base_url(provider):
 
     with pytest.raises(RuntimeError, match="base URL is not configured"):
         strategy._build_client()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "response_data",
+    [
+        {
+            "data": [
+                {"index": 1, "score": 0.15},
+                {"index": 0, "score": 0.92},
+            ],
+        },
+        {
+            "results": [
+                {"index": 1, "relevance_score": 0.15},
+                {"index": 0, "relevance_score": 0.92},
+            ],
+        },
+    ],
+)
+def test_ollama_rerank_reads_provider_scores_in_document_order(monkeypatch, response_data):
+    from benchmark.memory.strategies.llm_rerank_strategy import LLMRerankStrategy
+
+    class StubResponse:
+        def json(self):
+            return response_data
+
+    strategy = LLMRerankStrategy()
+    monkeypatch.setattr(strategy, "_post_with_retry", lambda _endpoint, _payload: StubResponse())
+
+    scores = strategy._request_ollama_rerank_scores("query", ["first", "second"])
+
+    assert scores == [0.92, 0.15]

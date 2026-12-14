@@ -459,10 +459,7 @@ class BenchmarkComposer:
         return evaluators
 
     def _compute_effective_horizon(self, config: BenchmarkConfig, dataset: Any) -> int:
-        """Compute effective horizon from config and dataset.
-
-        If evaluation_horizon is configured, validate it covers the dataset.
-        Otherwise, derive from the dataset's natural span.
+        """Use the configured horizon as the replay cap.
 
         Args:
             config: The benchmark configuration.
@@ -483,21 +480,14 @@ class BenchmarkComposer:
         natural_span = max(all_days) + 1 if all_days else 1
 
         configured_days = config.benchmark.evaluation_horizon
-
-        # Use natural span if it exceeds configured days
-        # This prevents silently skipping queries
-        effective = max(configured_days, natural_span)
-
-        if effective > configured_days:
+        if configured_days < natural_span:
             log_decision(
                 logger,
-                "Horizon expanded to cover dataset",
+                "Configured horizon caps dataset span",
                 configured=configured_days,
-                effective=effective,
                 natural_span=natural_span,
             )
-
-        return effective
+        return configured_days
 
     def _build_run_plan(
         self,

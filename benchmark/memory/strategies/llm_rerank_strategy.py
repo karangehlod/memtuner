@@ -19,6 +19,7 @@ VRAM usage when embedding + reranker run together (A4000 16GB):
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import math
 import os
 import time
@@ -51,7 +52,20 @@ from benchmark.models.memory_event import MemoryEvent
 # CrossEncoder model cache — same pattern as EmbeddingsStrategy model cache.
 # Avoids reloading weights for every cell.
 _CE_MODEL_CACHE: dict[str, _CrossEncoder] = {}
-_BM25_CANDIDATE_CACHE: dict[str, dict[str, list[tuple[str, float]]]] = {}
+_BM25_CANDIDATE_CACHE: dict[
+    str, dict[tuple[str | None, str], list[tuple[str, float]]]
+] = {}
+
+
+def _bm25_corpus_fingerprint(memories: list[MemoryEvent]) -> str:
+    """Identify the ordered BM25 snapshot, including its user and text data."""
+    fingerprint = hashlib.sha256()
+    for memory in memories:
+        for value in (memory.id, memory.content, memory.user_id or "__none__"):
+            encoded = value.encode("utf-8")
+            fingerprint.update(len(encoded).to_bytes(8, "big"))
+            fingerprint.update(encoded)
+    return fingerprint.hexdigest()
 
 # CrossEncoder pairwise scoring hangs on both MPS (Apple Silicon) and CPU with
 # Python 3.13 / macOS ARM — the same class of issues affecting loky subprocesses.
@@ -85,6 +99,82 @@ def _ngram_overlap(a: str, b: str, n: int = 3) -> float:
     if not sa or not sb:
         return 0.0
     return len(sa & sb) / len(sa | sb)
+
+
+def _validate_rerank_scores(scores: object, expected_count: int, provider: str) -> list[float]:
+    if not isinstance(scores, list):
+        raise RuntimeError(f"Unexpected {provider} reranker response: scores must be a list")
+    if len(scores) != expected_count:
+        raise RuntimeError(
+            f"Unexpected {provider} reranker response: returned {len(scores)} scores; "
+            f"expected {expected_count} scores"
+        )
+
+    validated: list[float] = []
+    for score in scores:
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            raise RuntimeError(
+                f"Unexpected {provider} reranker response: scores must be numeric"
+            )
+        try:
+            value = float(score)
+        except (OverflowError, ValueError) as exc:
+            raise RuntimeError(
+                f"Unexpected {provider} reranker response: scores must be finite"
+            ) from exc
+        if not math.isfinite(value):
+            raise RuntimeError(
+                f"Unexpected {provider} reranker response: scores must be finite"
+            )
+        validated.append(value)
+    return validated
+
+
+def _indexed_rerank_scores(
+    items: object,
+    score_field: str,
+    expected_count: int,
+    provider: str,
+) -> list[float]:
+    if not isinstance(items, list):
+        raise RuntimeError(f"Unexpected {provider} reranker response: results must be a list")
+
+    indexed_scores: dict[int, object] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise RuntimeError(
+                f"Unexpected {provider} reranker response: result entries must be objects"
+            )
+        index = item.get("index")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise RuntimeError(
+                f"Unexpected {provider} reranker response: result index must be an integer"
+            )
+        if index < 0 or index >= expected_count or index in indexed_scores:
+            raise RuntimeError(
+                f"Unexpected {provider} reranker response: indexes must uniquely identify "
+                "input documents"
+            )
+        if score_field not in item:
+            raise RuntimeError(
+                f"Unexpected {provider} reranker response: result score is missing"
+            )
+        indexed_scores[index] = item[score_field]
+
+    if len(indexed_scores) != expected_count:
+        raise RuntimeError(
+            f"Unexpected {provider} reranker response: returned {len(indexed_scores)} scores; "
+            f"expected {expected_count} scores"
+        )
+    scores = [indexed_scores[index] for index in range(expected_count)]
+    return _validate_rerank_scores(scores, expected_count, provider)
+
+
+def _stable_sigmoid(value: float) -> float:
+    if value >= 0:
+        return 1.0 / (1.0 + math.exp(-value))
+    exp_value = math.exp(value)
+    return exp_value / (1.0 + exp_value)
 
 
 class LLMRerankStrategy(RetrievalStrategy):
@@ -139,11 +229,9 @@ class LLMRerankStrategy(RetrievalStrategy):
         ollama_timeout: float | None = None,
     ) -> None:
         self._bm25 = BM25Strategy()
-        # reranker_top_n=0 → cap at 100 (standard two-stage depth); N>0 → use N.
-        # Scoring the full corpus (5879 pairs × 1977 queries = 11.6M pairs) would
-        # take hours on GPU. CrossEncoder reranking is only useful on a short-list.
-        self._bm25_fetch_k: int = reranker_top_n if reranker_top_n > 0 else 100
+        self._bm25_fetch_k = reranker_top_n
         self._memories: dict[str, MemoryEvent] = {}
+        self._corpus_hash: str | None = None
         self._reranker_strategy = reranker_strategy
         self._model_name = model_name
         self._api_provider_order = list(api_provider_order or [])
@@ -169,8 +257,10 @@ class LLMRerankStrategy(RetrievalStrategy):
             return False
 
     def index(self, memories: list[MemoryEvent]) -> None:
+        self._corpus_hash = None
         self._bm25.index(memories)
         self._memories = {mem.id: mem for mem in memories}
+        self._corpus_hash = _bm25_corpus_fingerprint(memories)
 
     def retrieve(
         self,
@@ -192,25 +282,21 @@ class LLMRerankStrategy(RetrievalStrategy):
         # Check module-level cache pre-populated by _inject_bm25_candidate_cache().
         # When Phase 5 cells share the same corpus, BM25 is computed once and cached;
         # subsequent calls hit the cache instead of running BM25 again (~8s savings/cell).
-        _corp_hash = getattr(self, "_corpus_hash_cache", None)
-        if _corp_hash is None and self._memories:
-            import hashlib as _hl
-            _corp_hash = _hl.md5("|".join(sorted(self._memories.keys())).encode()).hexdigest()[:12]
-            self._corpus_hash_cache = _corp_hash
+        fetch_k = len(self._memories) if self._bm25_fetch_k == 0 else self._bm25_fetch_k
+        cached_candidates = None
+        if self._corpus_hash is not None:
+            cached_candidates = _BM25_CANDIDATE_CACHE.get(self._corpus_hash, {}).get(
+                (user_id, query)
+            )
 
-        _module_cache = getattr(__import__("benchmark.memory.strategies.llm_rerank_strategy",
-                                           fromlist=["_BM25_CANDIDATE_CACHE"]),
-                                "_BM25_CANDIDATE_CACHE", {})
-        _cached_candidates = None
-        if _corp_hash and _corp_hash in _module_cache:
-            _cached_candidates = _module_cache[_corp_hash].get(query)
-
-        if _cached_candidates is not None:
-            candidates = _cached_candidates
+        if cached_candidates is not None and all(
+            memory_id in self._memories
+            and (not user_id or self._memories[memory_id].user_id == user_id)
+            for memory_id, _ in cached_candidates
+        ):
+            candidates = cached_candidates[:fetch_k]
         else:
-            # _bm25_fetch_k=0 means "all"; any positive value caps candidate depth.
-            fetch_k = len(self._memories) if self._bm25_fetch_k == 0 else self._bm25_fetch_k
-            candidates = self._bm25.retrieve(query, top_k=max(fetch_k, top_k), user_id=user_id)
+            candidates = self._bm25.retrieve(query, top_k=fetch_k, user_id=user_id)
 
         if not candidates:
             return []
@@ -235,6 +321,7 @@ class LLMRerankStrategy(RetrievalStrategy):
     def clear(self) -> None:
         self._bm25.clear()
         self._memories.clear()
+        self._corpus_hash = None
 
     def _crossencoder_rerank(
         self,
@@ -286,11 +373,18 @@ class LLMRerankStrategy(RetrievalStrategy):
             else:
                 raise
 
+        try:
+            numeric_scores = [float(score) for score in scores]
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise RuntimeError("CrossEncoder returned invalid scores") from exc
+        validated_scores = _validate_rerank_scores(
+            numeric_scores, len(memory_ids), "CrossEncoder"
+        )
+
         # Normalize CrossEncoder logits to [0, 1] via sigmoid, fuse with BM25
         reranked = []
         for i, memory_id in enumerate(memory_ids):
-            raw = float(scores[i])
-            ce_score = 1.0 / (1.0 + math.exp(-raw))  # sigmoid
+            ce_score = _stable_sigmoid(validated_scores[i])
             combined = 0.3 * bm25_scores[memory_id] + 0.7 * ce_score
             reranked.append((memory_id, combined))
         return reranked
@@ -332,10 +426,12 @@ class LLMRerankStrategy(RetrievalStrategy):
         if not documents:
             return []
 
-        provider_scores = self._request_rerank_scores(query, documents)
+        provider_scores = _validate_rerank_scores(
+            self._request_rerank_scores(query, documents), len(documents), self._provider
+        )
         reranked: list[tuple[str, float]] = []
         for index, memory_id in enumerate(document_ids):
-            provider_score = provider_scores[index] if index < len(provider_scores) else 0.0
+            provider_score = provider_scores[index]
             combined = 0.65 * base_scores[memory_id] + 0.35 * provider_score
             reranked.append((memory_id, combined))
         return reranked
@@ -416,9 +512,9 @@ class LLMRerankStrategy(RetrievalStrategy):
         response = self._post_with_retry(endpoint, payload)
         data = response.json()
         if isinstance(data, list):
-            return [float(item) for item in data]
+            return _validate_rerank_scores(data, len(documents), "HF")
         if isinstance(data, dict) and "scores" in data:
-            return [float(item) for item in data["scores"]]
+            return _validate_rerank_scores(data["scores"], len(documents), "HF")
         raise RuntimeError("Unexpected HF reranker response format")
 
     def _request_ollama_rerank_scores(self, query: str, documents: list[str]) -> list[float]:
@@ -430,10 +526,20 @@ class LLMRerankStrategy(RetrievalStrategy):
         response = self._post_with_retry("/rerank", payload)
         data = response.json()
         if isinstance(data, dict) and "data" in data:
-            scored = sorted(data["data"], key=lambda item: item.get("index", 0))
-            return [float(item.get("score", 0.0)) for item in scored]
+            return _indexed_rerank_scores(data["data"], "score", len(documents), "Ollama")
+        if isinstance(data, dict) and "results" in data:
+            return _indexed_rerank_scores(
+                data["results"], "relevance_score", len(documents), "Ollama"
+            )
         if isinstance(data, list):
-            return [float(item.get("score", 0.0)) for item in data]
+            scores = []
+            for item in data:
+                if not isinstance(item, dict) or "score" not in item:
+                    raise RuntimeError(
+                        "Unexpected Ollama reranker response: result scores are missing"
+                    )
+                scores.append(item["score"])
+            return _validate_rerank_scores(scores, len(documents), "Ollama")
         raise RuntimeError("Unexpected Ollama reranker response format")
 
     def _post_with_retry(self, endpoint: str, payload: Mapping[str, object]) -> httpx.Response:

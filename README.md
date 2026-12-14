@@ -488,6 +488,7 @@ separate from the adaptive multi-phase `memtuner study` workflow.
 | `--seeds N [N ...]` | `[--seed]` | Multiple seeds for bootstrap CIs, e.g. `--seeds 42 123 456` |
 | `--test-holdout-fraction F` | `0.20` | Validation fraction used for phase selection; `0` is exploratory only. |
 | `--final-test-holdout-fraction F` | `0` | Optional untouched tail. The configuration is selected by mean validation composite across seeds, then tested once per configured seed; successful runs are aggregated and failed/missing seeds are reported. Validation and final fractions must sum to less than `1`. |
+| `--allow-small-sample` | off | Allow a nonzero validation window with fewer than 30 scored queries only as an explicitly labeled smoke run. Zero scored queries are always skipped. |
 | `--early-stop-patience N` | `3` | Phase 4 early-stopping patience; `0` disables |
 | `--ollama-url URL` | none | Ollama / OpenAI-compatible judge endpoint |
 | `--judge-model MODEL` | none | LLM judge model, e.g. `nemotron-3-nano:4b` |
@@ -497,7 +498,7 @@ separate from the adaptive multi-phase `memtuner study` workflow.
 | `--skip-models MODEL [MODEL ...]` | none | Exclude specific embedding models by name (e.g. models too large for your VRAM) |
 | `--only-models MODEL [MODEL ...]` | none | Whitelist: only run these embedding models |
 | `--skip-rerankers MODEL [MODEL ...]` | none | Exclude specific reranker models from Phase 5 |
-| `--evaluation-horizon N` | dataset max | Number of dataset days to evaluate. Defaults to each dataset's natural span (LoCoMo runs to day 721) so no queries are silently excluded. Precedence: this flag > `--workload` profile window > natural span. A horizon that would exclude **all** queries skips the dataset with an error instead of producing zero-cells. |
+| `--evaluation-horizon N` | dataset max | Positive number of dataset days to evaluate; an explicit value is a strict cap and queries on later days are excluded. Defaults to each dataset's natural span. Precedence: this flag > `--workload` profile window > natural span. A horizon leaving zero scored validation queries skips the dataset. By default, fewer than 30 scored validation queries also skips it; use `--allow-small-sample` only for smoke tests. |
 | `--study-config YAML` | `configs/study_defaults.yaml` | YAML file controlling which models are swept and default parameters |
 | `--no-plots` | off | Skip PNG generation (useful on headless / CI servers) |
 | `--output-dir PATH` | `data/output` | Output root directory |
@@ -1229,7 +1230,7 @@ graph LR
 |---|---|---|
 | Incremental embedding index | `EmbeddingsStrategy` | Each memory encoded once per cell, not per day |
 | Query prewarm | `EmbeddingsStrategy` | All queries batch-encoded in one GPU call |
-| Two-stage reranking | `LLMRerankStrategy` | BM25 top-100 → CrossEncoder; not full corpus |
+| Two-stage reranking | `LLMRerankStrategy` | BM25 full corpus (`reranker_top_n=0`, default) → CrossEncoder; set a positive value to cap candidates |
 | Model LRU cache | `_INDEX_CACHE` (16 slots, deque eviction) | Same corpus+model → skip encode (Phase 3 reuses Phase 2) |
 | CrossEncoder cache | `_CE_MODEL_CACHE` | Reranker loaded once, reused across Phase 5 cells |
 | BM25 corpus cache | `_BM25_CORPUS_CACHE` | Tokenize corpus once per unique corpus |
