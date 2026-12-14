@@ -6,6 +6,7 @@ using the MemoryModuleRegistry.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -189,6 +190,13 @@ class ConfigResolver:
                         "embeddings",
                         **self._build_retrieval_strategy_kwargs("embeddings", retrieval_config, config),
                     )
+                elif nested_strategy_name == "api_embeddings":
+                    kwargs["api_embeddings_strategy"] = self.strategy_registry().resolve(
+                        "api_embeddings",
+                        **self._build_retrieval_strategy_kwargs(
+                            "api_embeddings", retrieval_config, config
+                        ),
+                    )
                 elif nested_strategy_name == "llm":
                     kwargs["llm_strategy"] = self.strategy_registry().resolve("llm")
             return kwargs
@@ -236,6 +244,15 @@ class ConfigResolver:
                 "local_size_threshold_mb": reranker_config.local_size_threshold_mb,
                 "reranker_top_n": reranker_config.reranker_top_n,
             }
+            ollama_base_url = os.environ.get("BENCHMARK_OLLAMA_BASE_URL")
+            if ollama_base_url:
+                kwargs["ollama_base_url"] = ollama_base_url
+            ollama_api_key = os.environ.get("BENCHMARK_OLLAMA_API_KEY")
+            if ollama_api_key:
+                kwargs["ollama_api_key"] = ollama_api_key
+            ollama_timeout = os.environ.get("BENCHMARK_OLLAMA_TIMEOUT")
+            if ollama_timeout:
+                kwargs["ollama_timeout"] = float(ollama_timeout)
             return kwargs
 
         return {}

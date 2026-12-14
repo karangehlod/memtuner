@@ -119,7 +119,7 @@ class StudyCell:
     ------
     retrieval_strategy  : canonical name — bm25 | semantic | hybrid | recency
     embedding_model     : model identifier (empty for bm25/recency)
-    embedding_backend   : sentence-transformers | ollama
+    embedding_backend   : sentence-transformers | ollama | api
     bm25_weight         : 0.0–1.0, meaningful only when strategy=hybrid
     reranker_model      : "none" or a cross-encoder model name
     """
@@ -129,7 +129,7 @@ class StudyCell:
     decay: DecaySpec
     workload_profile: str
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
-    embedding_backend: str = DEFAULT_EMBEDDING_BACKEND  # sentence-transformers | ollama
+    embedding_backend: str = DEFAULT_EMBEDDING_BACKEND  # sentence-transformers | ollama | api
     bm25_weight: float = DEFAULT_BM25_WEIGHT
     reranker_model: str = DEFAULT_RERANKER
     ollama_base_url: str = ""
@@ -231,9 +231,14 @@ class StudyCell:
             retrieval["api_embeddings"] = {"model_name": self.embedding_model}
 
         elif internal_strategy == "hybrid":
-            retrieval["embeddings"] = {"model_name": self.embedding_model}
+            if self.embedding_backend == "api":
+                retrieval["api_embeddings"] = {"model_name": self.embedding_model}
+                strategies = ["bm25", "api_embeddings"]
+            else:
+                retrieval["embeddings"] = {"model_name": self.embedding_model}
+                strategies = ["bm25", "embeddings"]
             retrieval["hybrid"] = {
-                "strategies": ["bm25", "embeddings"],
+                "strategies": strategies,
                 "bm25_weight": self.bm25_weight,
                 "confidence_threshold": 0.5,
             }

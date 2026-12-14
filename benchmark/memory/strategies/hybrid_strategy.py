@@ -31,6 +31,7 @@ class HybridStrategy(RetrievalStrategy):
         bm25_weight: float = 0.5,
         bm25_strategy: RetrievalStrategy | None = None,
         embeddings_strategy: RetrievalStrategy | None = None,
+        api_embeddings_strategy: RetrievalStrategy | None = None,
         llm_strategy: RetrievalStrategy | None = None,
     ) -> None:
         """Initialize hybrid strategy.
@@ -51,6 +52,8 @@ class HybridStrategy(RetrievalStrategy):
             self._strategy_instances["bm25"] = bm25_strategy
         if embeddings_strategy is not None:
             self._strategy_instances["embeddings"] = embeddings_strategy
+        if api_embeddings_strategy is not None:
+            self._strategy_instances["api_embeddings"] = api_embeddings_strategy
         if llm_strategy is not None:
             self._strategy_instances["llm"] = llm_strategy
 
@@ -149,6 +152,7 @@ class HybridStrategy(RetrievalStrategy):
         strategy_weights = {
             "bm25": self._bm25_weight,
             "embeddings": 1.0 - self._bm25_weight,
+            "api_embeddings": 1.0 - self._bm25_weight,
         }
 
         rrf_scores: dict[str, float] = {}

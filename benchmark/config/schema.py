@@ -283,7 +283,7 @@ class RerankerConfig(BaseModel):
     model_name: str | None = Field(default=None, description="Reranker model identifier")
     api_provider_order: list[str] = Field(
         default_factory=list,
-        description="Reserved for future API reranker providers.",
+        description="Ordered API providers to attempt for reranking.",
     )
     local_size_threshold_mb: int = Field(
         default=100,

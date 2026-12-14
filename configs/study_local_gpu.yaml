@@ -1,0 +1,20 @@
+# Full-study profile for OpenAI-compatible local GPU services.
+# Configure endpoint URLs and credentials through environment variables; do not
+# put secrets in this file.
+embedding:
+  local_models: []
+  api_models:
+    - bge-m3
+  skip: []
+
+rerankers:
+  - none
+  - bge-reranker-v2-m3
+
+judge:
+  model: qwen2.5-3b-instruct-awq
+
+benchmark:
+  seed: 42
+  workers: 4
+  recall_k: 10

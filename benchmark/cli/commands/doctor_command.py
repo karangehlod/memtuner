@@ -74,6 +74,8 @@ def _holdout_scorability(path: Path, test_frac: float = 0.20) -> str | None:
             data = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
+    if not isinstance(data, dict):
+        return None
     events = data.get("events")
     queries = data.get("queries")
     if not isinstance(events, list) or not isinstance(queries, list) or not queries:

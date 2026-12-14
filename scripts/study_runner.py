@@ -1,12 +1,12 @@
 """Comprehensive Study Runner — LoCoMo (and other datasets) memory benchmark.
 
-Runs a structured study across four phases, each isolating one dimension:
+Runs a structured study across five phases, each isolating one dimension:
 
   Phase 1 — BM25 baseline (no embedding model required)
   Phase 2 — Semantic embedding model comparison (local + Ollama)
   Phase 3 — Hybrid BM25 weight sweep (keyword vs semantic balance)
-  Phase 4 — Reranker comparison (cross-encoder models)
-  Phase 5 — Decay × lambda sweep on the winning strategy
+  Phase 4 — Decay × lambda sweep on the winning strategy
+  Phase 5 — Reranker comparison (cross-encoder models)
 
 After each phase the study uses the best result to seed the next phase,
 so later phases automatically build on the winner of the prior phase.
@@ -140,8 +140,8 @@ Study phases:
   1  BM25 baseline         (no model required)
   2  Embedding comparison  (local: MiniLM, bge-base; Ollama if --ollama-url set)
   3  Hybrid weight sweep   (bm25_weight ∈ {0.2, 0.5, 0.8})
-  4  Reranker comparison   (n-gram baseline vs cross-encoder models)
-  5  Decay × lambda sweep  (exponential / logarithmic / linear × 6 lambda values)
+  4  Decay × lambda sweep  (exponential / logarithmic / linear × 6 lambda values)
+  5  Reranker comparison   (n-gram baseline vs cross-encoder models)
 
 Dataset behaviour:
   No --gold-dataset  → auto-downloads all available datasets, runs all, merges results
@@ -326,7 +326,7 @@ Examples:
         default=[],
         metavar="RERANKER",
         help=(
-            "Reranker models to exclude from Phase 4. "
+            "Reranker models to exclude from Phase 5. "
             "Example: --skip-rerankers bge-reranker-base "
             "(keeps only ms-marco-MiniLM and none)"
         ),
@@ -1737,7 +1737,10 @@ def _run_single_dataset(
     validation_fraction = args.test_holdout_fraction
     final_test_fraction = args.final_test_holdout_fraction
     tuning_holdout_fraction = validation_fraction + final_test_fraction
-    validation_start_fraction = 1.0 - tuning_holdout_fraction
+    # With no holdout, evaluate the full timeline instead of creating [1.0, 1.0].
+    validation_start_fraction = (
+        0.0 if tuning_holdout_fraction == 0.0 else 1.0 - tuning_holdout_fraction
+    )
     validation_end_fraction = 1.0 - final_test_fraction
 
     expander = StudyExpander(
@@ -1857,23 +1860,23 @@ def _run_single_dataset(
         all_results.extend(phase_results)
         phase_agg = StudyAggregator(all_results, dataset_name=gold_path.stem)
         recs = phase_agg.study_summary().get("recommendations", {})
-        # Use explicit None-guards: study_summary() always writes the keys even
-        # when a phase has not run yet (value = None). A plain .get(key, fallback)
-        # returns None when the key IS present with value None, silently
-        # discarding the non-None fallback (e.g. DEFAULT_EMBEDDING_MODEL after
-        # Phase 1 when no Phase 2 cells exist yet).
-        _em = recs.get("best_embedding_model")
-        if _em is not None:
-            best_embedding_model = _em
-        _eb = recs.get("best_embedding_backend")
-        if _eb is not None:
-            best_embedding_backend = _eb
         _bw = recs.get("best_bm25_weight")
         if _bw is not None:
             best_bm25_weight = _bw
-        _st = recs.get("best_retrieval_strategy")
-        if _st is not None:
-            best_strategy = _st
+
+        # Runtime seeds must be a compatible tuple from one successful row;
+        # report recommendations rank each dimension independently.
+        seed_selection = StudyAggregator(
+            phase_results, dataset_name=gold_path.stem
+        ).best_configuration_by_mean()
+        if seed_selection is not None:
+            selected = seed_selection.result
+            if selected.retrieval_strategy:
+                best_strategy = selected.retrieval_strategy
+            if selected.embedding_model:
+                best_embedding_model = selected.embedding_model
+            if selected.embedding_backend:
+                best_embedding_backend = selected.embedding_backend
 
         _bw_str = f"{best_bm25_weight:.2f}" if best_bm25_weight is not None else "—"
         _em_str = best_embedding_model.split('/')[-1] if best_embedding_model else "—"
@@ -2131,6 +2134,7 @@ def _run_phase3_fast_sweep(
     memory_types: list[str],
     weights: list[float],
     stage: str,
+    best_backend: str = "sentence-transformers",
 ) -> list[StudyRunResult]:
     """Fast Phase 3 sweep: compute BM25+embed results ONCE, vary only RRF weight.
 
@@ -2153,11 +2157,20 @@ def _run_phase3_fast_sweep(
     from benchmark.evaluation.ranking import MRREvaluator as _MRREv
     from benchmark.evaluation.recall import RecallEvaluator as _RecallEv
     from benchmark.gold.oracle import GoldOracle as _GoldOracle
+    from benchmark.memory.interfaces.retrieval_strategy import (
+        RetrievalStrategy as _RetrievalStrategy,
+    )
     from benchmark.memory.long_term.episodic_store import EpisodicStore as _EpStore
     from benchmark.memory.long_term.preference_store import PreferenceStore as _PrefStore
     from benchmark.memory.long_term.semantic_store import SemanticStore as _SemStore
     from benchmark.memory.strategies.bm25_strategy import BM25Strategy as _BM25Cls
-    from benchmark.memory.strategies.embeddings_strategy import EmbeddingsStrategy as _Embed
+    from benchmark.memory.strategies.embeddings_strategy import (
+        EmbeddingsStrategy as _LocalEmbed,
+    )
+    if best_backend == "api":
+        from benchmark.memory.strategies.api_embeddings_strategy import (
+            ApiEmbeddingsStrategy as _Embed,
+        )
     from benchmark.models.memory_event import MemoryEvent as _MemEvCls
     from benchmark.models.memory_event import MemoryType as _MemTy
     from benchmark.workload.study_matrix import DEFAULT_DECAY, StudyCell
@@ -2188,20 +2201,26 @@ def _run_phase3_fast_sweep(
     # the loop below. Both index caches are keyed by corpus hash, so the broad
     # and fine sweep stages reuse each other's per-type indexes.
     bm25_strat = _BM25Cls()
-    embed_strat = _Embed(model_name=best_embed)
+    local_embed_strat: _LocalEmbed | None = None
+    if best_backend == "api":
+        embed_strat: _RetrievalStrategy = _Embed(model_name=best_embed)
+    else:
+        local_embed_strat = _LocalEmbed(model_name=best_embed)
+        embed_strat = local_embed_strat
 
-    # Pre-warm all unique query embeddings in one batch call
-    unique_queries = list({q.query for q in gd.queries})
-    try:
-        embed_strat.encode_batch(unique_queries)
-        for q_text in unique_queries:
-            import hashlib as _hl
-            qh = _hl.md5(q_text.encode()).hexdigest()
-            if qh not in embed_strat._query_embedding_cache:
-                emb = embed_strat._model.encode(q_text, convert_to_tensor=False, normalize_embeddings=True)
-                embed_strat._query_embedding_cache[qh] = emb
-    except Exception:
-        pass
+    if local_embed_strat is not None:
+        # Pre-warm local query embeddings in one batch call.
+        unique_queries = list({q.query for q in gd.queries})
+        try:
+            local_embed_strat.encode_batch(unique_queries)
+            for q_text in unique_queries:
+                import hashlib as _hl
+                qh = _hl.md5(q_text.encode()).hexdigest()
+                if qh not in local_embed_strat._query_embedding_cache:
+                    emb = local_embed_strat._model.encode(q_text, convert_to_tensor=False, normalize_embeddings=True)
+                    local_embed_strat._query_embedding_cache[qh] = emb
+        except Exception:
+            pass
 
     RRF_K = 60
     SUB_K = 40  # over-fetch before RRF
@@ -2275,7 +2294,7 @@ def _run_phase3_fast_sweep(
             cell = StudyCell(
                 memory_type=mem_type, retrieval_strategy="hybrid",
                 decay=DEFAULT_DECAY, workload_profile="medium_qpd",
-                embedding_model=best_embed, embedding_backend="sentence-transformers",
+                embedding_model=best_embed, embedding_backend=best_backend,
                 bm25_weight=bm25_w, reranker_model="none",
                 study_phase="phase3_hybrid_weight",
             )
@@ -2302,7 +2321,7 @@ def _run_phase3_fast_sweep(
                 success=True,
                 study_phase="phase3_hybrid_weight",
                 embedding_model=best_embed,
-                embedding_backend="sentence-transformers",
+                embedding_backend=best_backend,
                 bm25_weight=bm25_w,
             )
             results.append(r)
@@ -2334,7 +2353,14 @@ def _run_phase3_two_stage(
     # lists once, then apply 40 different weights in a tight loop.
     # This reduces Phase 3 from 40 × ~20s = 800s to ~30s on this machine.
     _broad_weights = [round(i * 0.1, 1) for i in range(11)]   # 0.0..1.0 step 0.1
-    _fast_broad = _run_phase3_fast_sweep(best_embed, gold_path, _mem_types, _broad_weights, "broad")
+    _fast_broad = _run_phase3_fast_sweep(
+        best_embed,
+        gold_path,
+        _mem_types,
+        _broad_weights,
+        "broad",
+        best_backend=best_backend,
+    )
     if _fast_broad:
         all_results.extend(_fast_broad)
         import statistics as _stat
@@ -2360,7 +2386,14 @@ def _run_phase3_two_stage(
             round(max(0.0, min(1.0, best_broad_w + step * 0.05)), 2)
             for step in range(-4, 5)
         ))
-        _fast_fine = _run_phase3_fast_sweep(best_embed, gold_path, _mem_types, _fine_weights, "fine")
+        _fast_fine = _run_phase3_fast_sweep(
+            best_embed,
+            gold_path,
+            _mem_types,
+            _fine_weights,
+            "fine",
+            best_backend=best_backend,
+        )
         if _fast_fine:
             all_results.extend(_fast_fine)
             fast_by_w2: dict[float, list[float]] = _dd(list)

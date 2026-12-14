@@ -205,6 +205,24 @@ class TestExternalBackendCells:
         cfg = load_config_from_dict(_cell(backend="mem0").to_config_dict(30))
         assert cfg.memory.enabled.long_term == ["mem0_store"]
 
+    def test_api_hybrid_cell_uses_api_embeddings_strategy(self) -> None:
+        cell = StudyCell(
+            memory_type="episodic",
+            retrieval_strategy="hybrid",
+            decay=_decay(),
+            workload_profile="medium_qpd",
+            embedding_model="bge-m3",
+            embedding_backend="api",
+            bm25_weight=0.7,
+        )
+
+        retrieval = cell.to_config_dict(evaluation_horizon=30)["benchmark"]["retrieval"]
+
+        assert retrieval["api_embeddings"] == {"model_name": "bge-m3"}
+        assert retrieval["hybrid"]["strategies"] == ["bm25", "api_embeddings"]
+        assert retrieval["hybrid"]["bm25_weight"] == 0.7
+        assert "embeddings" not in retrieval
+
     def test_composer_registers_mem0_store(self) -> None:
         from benchmark.application.composer import BenchmarkComposer
         composer = BenchmarkComposer()

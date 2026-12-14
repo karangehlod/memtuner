@@ -934,6 +934,36 @@ Output:
 
 ---
 
+## Local GPU Full-Study Profile
+
+For OpenAI-compatible local services, use `configs/study_local_gpu.yaml`. It
+uses BGE-M3 API embeddings, the BGE reranker API, and Qwen for answer generation
+and judging;
+the study runner auto-discovers all available datasets when `--gold-dataset`
+is omitted. Keep credentials in environment variables, not in the profile:
+
+```bash
+export BENCHMARK_OPENAI_BASE_URL=http://127.0.0.1:18181/v1
+export OPENAI_API_KEY=<embedding-service-key>
+export BENCHMARK_OLLAMA_BASE_URL=http://127.0.0.1:18182
+export BENCHMARK_OLLAMA_API_KEY=<reranker-service-key>
+export BENCHMARK_RERANKER_API_PROVIDER_ORDER=ollama
+export BENCHMARK_LLM_BASE_URL=http://127.0.0.1:18180/v1
+export BENCHMARK_LLM_API_KEY=<generation-service-key>
+export BENCHMARK_LLM_MODEL=qwen2.5-3b-instruct-awq
+export BENCHMARK_JUDGE_BASE_URL=http://127.0.0.1:18180/v1
+export BENCHMARK_JUDGE_API_KEY=<judge-service-key>
+export BENCHMARK_JUDGE_MODEL=qwen2.5-3b-instruct-awq
+
+python scripts/study_runner.py --mode full --workers 4 \
+  --study-config configs/study_local_gpu.yaml
+```
+
+This runs all five study phases for all auto-discovered datasets. The worker
+limit keeps concurrent requests bounded while the GPU services are shared.
+
+---
+
 ## LLM Judge Configuration
 
 The LLM judge runs the full pipeline — retrieve → generate an answer from the retrieved memories → judge it against the gold answer — instead of stopping at retrieval ID matching. **Enable it whenever you want to make claims about answer quality.** Recall@K only says the right memory appeared somewhere in the top K; it is the *ceiling* for a downstream answer stage, not an accuracy. Published memory-system results (Mem0 and Zep on LoCoMo / LongMemEval, MemGPT/Letta on DMR) are LLM-judged answer accuracy, so judge scores are the only MemTuner numbers you can meaningfully put next to theirs — and even then, match their dataset profile and protocol before comparing.

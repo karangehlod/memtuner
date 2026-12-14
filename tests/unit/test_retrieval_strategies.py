@@ -345,6 +345,49 @@ class TestHybridStrategy:
         results = hybrid.retrieve("food", top_k=2)
         assert isinstance(results, list)
 
+    def test_api_embeddings_participates_with_semantic_fusion_weight(self):
+        from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
+        from benchmark.memory.strategies.hybrid_strategy import HybridStrategy
+        from benchmark.models.memory_event import MemoryEvent
+
+        class RankedStrategy(RetrievalStrategy):
+            def __init__(self, results: list[tuple[str, float]]) -> None:
+                self.results = results
+
+            def index(self, memories: list[MemoryEvent]) -> None:
+                pass
+
+            def retrieve(
+                self, query: str, top_k: int = 5, user_id: str | None = None
+            ) -> list[tuple[str, float]]:
+                return self.results[:top_k]
+
+            def name(self) -> str:
+                return "ranked"
+
+            def clear(self) -> None:
+                pass
+
+        hybrid = HybridStrategy(
+            strategies=["bm25", "api_embeddings"],
+            confidence_threshold=0.0,
+            bm25_weight=0.95,
+            bm25_strategy=RankedStrategy([("bm25-top", 1.0), ("shared", 1.0)]),
+            api_embeddings_strategy=RankedStrategy(
+                [("shared", 1.0), ("api-only", 1.0)]
+                + [(f"api-noise-{i}", 1.0) for i in range(8)]
+                + [("bm25-top", 1.0)]
+            ),
+        )
+
+        results = hybrid.retrieve("query", top_k=3)
+
+        assert [memory_id for memory_id, _ in results] == [
+            "bm25-top",
+            "shared",
+            "api-only",
+        ]
+
     def test_falls_back_when_low_confidence(self, sample_memories):
         # Use very high threshold so BM25 always falls back to embeddings
         hybrid = self._build_hybrid(["bm25", "embeddings"], confidence_threshold=100.0)

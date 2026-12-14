@@ -246,7 +246,55 @@ class TestConfigLoader:
         assert resolve_calls[2].kwargs["bm25_strategy"] == "bm25-instance"
         assert resolve_calls[2].kwargs["embeddings_strategy"] == "embeddings-instance"
 
-    def test_reranker_resolver_builds_provider_kwargs(self) -> None:
+    def test_hybrid_api_embeddings_resolver_builds_nested_strategy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("BENCHMARK_OPENAI_BASE_URL", raising=False)
+        config = load_config_from_dict(
+            {
+                "benchmark": {
+                    "retrieval_strategy": "hybrid",
+                    "retrieval": {
+                        "hybrid": {
+                            "strategies": ["bm25", "api_embeddings"],
+                            "bm25_weight": 0.7,
+                        },
+                        "api_embeddings": {
+                            "model_name": "bge-m3",
+                            "base_url": "http://localhost:18181/v1",
+                            "timeout": 12.0,
+                            "batch_size": 8,
+                        },
+                    },
+                }
+            }
+        )
+        strategy_registry = Mock()
+        strategy_registry.resolve.side_effect = [
+            "bm25-instance",
+            "api-embeddings-instance",
+            "hybrid-instance",
+        ]
+
+        resolver = ConfigResolver(registry=Mock(), strategy_registry=strategy_registry)
+        strategy = resolver.resolve_retrieval_strategy(config, "hybrid")
+
+        assert strategy == "hybrid-instance"
+        assert strategy_registry.resolve.call_args_list[1].args == ("api_embeddings",)
+        assert strategy_registry.resolve.call_args_list[1].kwargs == {
+            "model_name": "bge-m3",
+            "base_url": "http://localhost:18181/v1",
+            "timeout": 12.0,
+            "batch_size": 8,
+        }
+        assert strategy_registry.resolve.call_args_list[2].kwargs[
+            "api_embeddings_strategy"
+        ] == "api-embeddings-instance"
+
+    def test_reranker_resolver_builds_provider_kwargs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("BENCHMARK_OLLAMA_BASE_URL", raising=False)
+        monkeypatch.delenv("BENCHMARK_OLLAMA_API_KEY", raising=False)
+        monkeypatch.delenv("BENCHMARK_OLLAMA_TIMEOUT", raising=False)
         config = load_config_from_dict(
             {
                 "benchmark": {
@@ -277,6 +325,33 @@ class TestConfigLoader:
             "local_size_threshold_mb": 100,
             "reranker_top_n": 50,
         }
+
+    def test_reranker_resolver_passes_ollama_api_configuration(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("BENCHMARK_OLLAMA_BASE_URL", "http://localhost:18182")
+        monkeypatch.setenv("BENCHMARK_OLLAMA_API_KEY", "synthetic-test-key")
+        monkeypatch.setenv("BENCHMARK_OLLAMA_TIMEOUT", "45")
+        config = load_config_from_dict(
+            {
+                "benchmark": {
+                    "retrieval_strategy": "llm_rerank",
+                    "reranker": {
+                        "strategy": "adaptive_api",
+                        "model_name": "bge-reranker-v2-m3",
+                        "api_provider_order": ["ollama"],
+                    },
+                }
+            }
+        )
+
+        kwargs = ConfigResolver(Mock())._build_retrieval_strategy_kwargs(
+            "llm_rerank", config.benchmark.retrieval, config
+        )
+
+        assert kwargs["ollama_base_url"] == "http://localhost:18182"
+        assert kwargs["ollama_api_key"] == "synthetic-test-key"
+        assert kwargs["ollama_timeout"] == 45.0
 
     def test_reranker_analysis_config_loads_without_llm_rerank_retrieval_block(self) -> None:
         config = load_config_from_dict(

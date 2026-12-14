@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from benchmark.evaluation.base import EvaluationResult
@@ -273,3 +275,217 @@ def test_archival_floor_response_curve_displays_none_as_no_floor(capsys) -> None
     assert "archival_floor=none" in output
     assert "episodic" in output
     assert "recall=0.8000" in output
+
+
+@pytest.mark.unit
+def test_phase3_fast_sweep_uses_selected_api_embedding_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    sample_memory_event,
+) -> None:
+    import benchmark.memory.strategies.api_embeddings_strategy as api_embeddings
+    from benchmark.gold.oracle import GoldOracle
+    from scripts.study_runner import _run_phase3_fast_sweep
+
+    dataset = SimpleNamespace(
+        events=[SimpleNamespace(memory_events=[sample_memory_event])],
+        queries=[
+            SimpleNamespace(
+                query="Which memory is relevant?",
+                user_id=sample_memory_event.user_id,
+                expected=SimpleNamespace(memory_ids=[sample_memory_event.id]),
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        GoldOracle,
+        "load_dataset",
+        lambda self, *_args, **_kwargs: dataset,
+    )
+
+    class RecordingApiEmbeddingsStrategy:
+        instances = []
+
+        def __init__(self, model_name: str) -> None:
+            self.model_name = model_name
+            self.memories = []
+            self.instances.append(self)
+
+        def index(self, memories) -> None:
+            self.memories = memories
+
+        def retrieve(self, query, top_k=5, user_id=None):
+            return [
+                (memory.id, 1.0)
+                for memory in self.memories
+                if user_id is None or memory.user_id == user_id
+            ][:top_k]
+
+    monkeypatch.setattr(
+        api_embeddings,
+        "ApiEmbeddingsStrategy",
+        RecordingApiEmbeddingsStrategy,
+    )
+
+    results = _run_phase3_fast_sweep(
+        best_embed="bge-m3",
+        gold_path=tmp_path / "dataset.json",
+        memory_types=["episodic"],
+        weights=[0.0],
+        stage="test",
+        best_backend="api",
+    )
+
+    assert len(results) == 1
+    assert results[0].embedding_backend == "api"
+    assert RecordingApiEmbeddingsStrategy.instances[0].model_name == "bge-m3"
+
+
+@pytest.mark.unit
+def test_phase4_uses_a_coherent_successful_phase_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    import benchmark.gold.oracle as oracle_module
+    import benchmark.workload.study_aggregator as aggregator_module
+    import benchmark.workload.study_matrix as study_matrix
+    import benchmark.workload.study_scheduler as scheduler_module
+    import scripts.study_runner as runner_module
+    from benchmark.workload.study_matrix import DEFAULT_DECAY, StudyCell
+
+    phase2_result = _study_result("phase2", "colbert", 42, 0.8)
+    phase2_result.embedding_model = "all-MiniLM-L6-v2"
+    phase2_result.embedding_backend = "sentence-transformers"
+    phase3_result = _study_result("phase3", "hybrid", 42, 0.9)
+    phase3_result.embedding_model = "bge-m3"
+    phase3_result.embedding_backend = "api"
+    phase3_result.bm25_weight = 0.6
+    phase3_result.study_phase = "phase3_hybrid_broad"
+    captured_seed: dict[str, str] = {}
+    captured_query_windows: list[tuple[float, float]] = []
+
+    class RecordingExpander:
+        def __init__(self, **kwargs) -> None:
+            captured_query_windows.append(
+                (kwargs["query_start_fraction"], kwargs["query_end_fraction"])
+            )
+
+        def describe(self, cells) -> dict[str, int]:
+            return {"total_cells": len(cells)}
+
+    class FakeAggregator:
+        def __init__(self, results, **_kwargs) -> None:
+            self.results = results
+
+        def study_summary(self):
+            return {
+                "recommendations": {
+                    "best_retrieval_strategy": "colbert",
+                    "best_embedding_model": "bge-m3",
+                    "best_embedding_backend": "api",
+                    "best_bm25_weight": 0.6,
+                }
+            }
+
+        def best_configuration_by_mean(self):
+            return SimpleNamespace(result=self.results[-1])
+
+    class FakeScheduler:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def run(self, **_kwargs):
+            return [phase2_result]
+
+    class FakeReporter:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def write_all(self, *_args, **_kwargs):
+            return {}
+
+    class FakeGoldOracle:
+        def load_dataset(self, *_args, **_kwargs):
+            return SimpleNamespace(queries=[], events=[])
+
+    def run_phase3(*_args, **_kwargs):
+        return [phase3_result]
+
+    def run_phase4(
+        _expander,
+        _scheduler,
+        strategy,
+        embedding_model,
+        embedding_backend,
+        *_args,
+        **_kwargs,
+    ):
+        captured_seed.update(
+            strategy=strategy,
+            embedding_model=embedding_model,
+            embedding_backend=embedding_backend,
+        )
+        return []
+
+    dataset_path = tmp_path / "gold.json"
+    dataset_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(oracle_module, "GoldOracle", FakeGoldOracle)
+    monkeypatch.setattr(aggregator_module, "StudyAggregator", FakeAggregator)
+    monkeypatch.setattr(aggregator_module, "StudyReporter", FakeReporter)
+    monkeypatch.setattr(study_matrix, "StudyExpander", RecordingExpander)
+    monkeypatch.setattr(scheduler_module, "StudyScheduler", FakeScheduler)
+    monkeypatch.setattr(runner_module, "_detect_memory_types", lambda *_args: ["episodic"])
+    monkeypatch.setattr(runner_module, "_get_phase_cells", lambda *_args, **_kwargs: [
+        StudyCell(
+            memory_type="episodic",
+            retrieval_strategy="colbert",
+            decay=DEFAULT_DECAY,
+            workload_profile="medium_qpd",
+            embedding_model="all-MiniLM-L6-v2",
+        )
+    ])
+    monkeypatch.setattr(runner_module, "_run_phase3_two_stage", run_phase3)
+    monkeypatch.setattr(runner_module, "_run_phase4_two_stage", run_phase4)
+    monkeypatch.setattr(runner_module, "_print_summary", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner_module, "_write_leaderboards_json", lambda *_args: None)
+    monkeypatch.setattr(runner_module, "_trigger_report_generation", lambda *_args: None)
+
+    args = SimpleNamespace(
+        workload=None,
+        evaluation_horizon=1,
+        workers=1,
+        output_dir=str(tmp_path),
+        leakage_policy="warn",
+        memory_types=["episodic"],
+        _yaml_local_models=["all-MiniLM-L6-v2"],
+        _yaml_api_models=["bge-m3"],
+        _yaml_rerankers=["none"],
+        _yaml_skip_models=[],
+        skip_models=[],
+        only_models=[],
+        skip_rerankers=[],
+        seeds=None,
+        seed=42,
+        test_holdout_fraction=0.0,
+        final_test_holdout_fraction=0.0,
+        ollama_url="",
+        early_stop_patience=3,
+        no_plots=True,
+    )
+
+    runner_module._run_single_dataset(
+        args,
+        dataset_path,
+        phases=[2, 3, 4],
+        project_root=str(tmp_path),
+        run_id="phase-seed-test",
+        output_dir=tmp_path,
+    )
+
+    assert captured_seed == {
+        "strategy": "hybrid",
+        "embedding_model": "bge-m3",
+        "embedding_backend": "api",
+    }
+    assert captured_query_windows
+    assert all(window == (0.0, 1.0) for window in captured_query_windows)
