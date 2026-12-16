@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -59,6 +60,7 @@ def _preflight_dataset():
                 memory_events=[
                     GoldMemoryEvent(
                         id=memory_id,
+                        user_id=f"user-{day}",
                         type="episodic",
                         content=f"Memory passage for day {day} with unique facts.",
                         importance=0.5,
@@ -72,6 +74,7 @@ def _preflight_dataset():
                 day=day,
                 query=f"Question about event day {day}?",
                 task_id=f"task-{day}",
+                user_id=f"user-{day}",
                 expected=GoldExpectedResult(memory_ids=[f"memory-{max(0, day - 8)}"]),
                 gold_answer=f"Answer for day {day}" if day not in (8, 9) else None,
             )
@@ -91,6 +94,7 @@ def _run_study_preflight(
     dataset,
     *,
     allow_small_sample: bool,
+    include_grid_csv: bool = False,
 ):
     import benchmark.evaluation.leakage_checker as leakage_module
     import benchmark.gold.oracle as oracle_module
@@ -108,8 +112,8 @@ def _run_study_preflight(
         def __init__(self, **_kwargs):
             pass
 
-        def check(self, queries, memories):
-            captured["leakage"] = (list(queries), dict(memories))
+        def check(self, queries, memories, **ownership):
+            captured["leakage"] = (list(queries), dict(memories), ownership)
             return SimpleNamespace(
                 is_clean=True,
                 leaked_count=0,
@@ -134,6 +138,14 @@ def _run_study_preflight(
         def write_all(self, *_args, **kwargs):
             captured["report_written"] = True
             captured["run_metadata"] = kwargs["run_metadata"]
+            if include_grid_csv:
+                grid_csv = tmp_path / "study_preflight-test_grid.csv"
+                grid_csv.write_text(
+                    "total_queries,study_phase\n2,phase1_baselines\n",
+                    encoding="utf-8",
+                )
+                captured["grid_csv_path"] = grid_csv
+                return {"grid_csv": str(grid_csv)}
             return {}
 
     class FakeScheduler:
@@ -536,6 +548,10 @@ def test_smoke_override_reports_scored_leakage_and_judge_coverage(
             f"memory-{day}": f"Memory passage for day {day} with unique facts."
             for day in range(8)
         },
+        {
+            "query_user_ids": ["user-8", "user-9"],
+            "memory_user_ids": {f"memory-{day}": f"user-{day}" for day in range(8)},
+        },
     )
     metadata = captured["run_metadata"]
     assert metadata["evaluation"]["requested_horizon"] == 10
@@ -552,6 +568,31 @@ def test_smoke_override_reports_scored_leakage_and_judge_coverage(
         "status": "no_gold_answers",
         "observed_judge_query_evaluations": 0,
     }
+
+
+@pytest.mark.unit
+def test_runner_prints_the_renamed_grid_csv_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    capsys,
+) -> None:
+    result, _ = _run_study_preflight(
+        monkeypatch,
+        tmp_path,
+        _preflight_dataset(),
+        allow_small_sample=True,
+        include_grid_csv=True,
+    )
+
+    output = capsys.readouterr().out
+    grid_line = next(
+        line for line in output.splitlines() if line.strip().startswith("grid_csv")
+    )
+    reported_path = Path(grid_line.split(":", 1)[1].strip())
+
+    assert reported_path.is_file()
+    assert reported_path != tmp_path / "study_preflight-test_grid.csv"
+    assert reported_path == result
 
 
 @pytest.mark.unit
@@ -733,6 +774,7 @@ def test_phase3_fast_sweep_uses_selected_api_embedding_backend(
 
     dataset = SimpleNamespace(
         events=[SimpleNamespace(day=0, memory_events=[sample_memory_event])],
+        metadata={},
         queries=[
             SimpleNamespace(
                 day=0,

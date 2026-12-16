@@ -284,7 +284,7 @@ class TestMatrixReporter:
         reporter = MatrixReporter(output_dir)
         paths = reporter.write_all(agg, run_id="test_txt")
         txt_path = Path(paths["text_report"])
-        text = txt_path.read_text()
+        text = txt_path.read_text(encoding="utf-8")
         assert "BEST CONFIGURATION" in text
 
     def test_text_report_contains_rankings(self):
@@ -293,7 +293,7 @@ class TestMatrixReporter:
         reporter = MatrixReporter(output_dir)
         paths = reporter.write_all(agg, run_id="test_rank")
         txt_path = Path(paths["text_report"])
-        text = txt_path.read_text()
+        text = txt_path.read_text(encoding="utf-8")
         assert "MEMORY TYPE RANKING" in text
         assert "RETRIEVAL STRATEGY RANKING" in text
         assert "DECAY POLICY RANKING" in text

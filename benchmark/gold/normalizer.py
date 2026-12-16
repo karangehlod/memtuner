@@ -151,6 +151,7 @@ def normalize_timestamps(
         events=new_events,
         queries=dataset.queries,  # queries stay at original days
         evaluation_criteria=dataset.evaluation_criteria,
+        metadata=dataset.metadata,
     )
 
     # Compute age distribution at first-query time for the diagnostic log.

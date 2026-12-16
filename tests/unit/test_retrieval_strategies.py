@@ -218,6 +218,28 @@ def test_bm25l_strategy_name_matches_retrieval_strategy_contract():
 
 @pytest.mark.unit
 class TestEmbeddingsStrategy:
+    def test_batch_size_uses_model_sequence_limit(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        stub_sentence_transformer,
+    ):
+        from benchmark.memory.strategies import embeddings_strategy
+        from benchmark.memory.strategies.embeddings_strategy import EmbeddingsStrategy
+
+        batch_size_arguments: list[tuple[int, int]] = []
+
+        def capture_batch_size(model_dim: int, seq_len: int = 256) -> int:
+            batch_size_arguments.append((model_dim, seq_len))
+            return 64
+
+        monkeypatch.setattr(embeddings_strategy, "_hw_embed_batch_size", capture_batch_size)
+        monkeypatch.setattr(stub_sentence_transformer, "max_seq_length", 2048, raising=False)
+
+        strategy = EmbeddingsStrategy(model_name="google/embeddinggemma-300m")
+
+        assert batch_size_arguments == [(384, 2048)]
+        assert strategy._batch_size == 64
+
     def test_name(self):
         from benchmark.memory.strategies.embeddings_strategy import EmbeddingsStrategy
         assert EmbeddingsStrategy().name() == "embeddings"

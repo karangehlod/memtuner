@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -21,6 +22,10 @@ from benchmark.memory.interfaces.writer import MemoryWriter
 from benchmark.models.memory_event import MemoryEvent, MemoryType
 from benchmark.models.query import ReadQuery, ReadQueryContext
 from benchmark.models.response import ReadResponse
+
+if TYPE_CHECKING:
+    from benchmark.memory.external.graphiti_store import GraphitiStore
+    from benchmark.memory.external.zep_store import ZepStore
 
 FIXED_TIMESTAMP = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -293,7 +298,7 @@ class FakeZepClient:
         self.user = _User()
 
 
-def _make_zep_store(namespace: str = "cell-z") -> "ZepStore":
+def _make_zep_store(namespace: str = "cell-z") -> ZepStore:
     from benchmark.memory.external.zep_store import ZepStore
     return ZepStore(namespace=namespace, client=FakeZepClient())
 
@@ -444,7 +449,7 @@ class FakeGraphitiClient:
             self._episodes.pop(gid, None)
 
 
-def _make_graphiti_store(namespace: str = "cell-g") -> "GraphitiStore":
+def _make_graphiti_store(namespace: str = "cell-g") -> GraphitiStore:
     from benchmark.memory.external.graphiti_store import GraphitiStore
     return GraphitiStore(namespace=namespace, client=FakeGraphitiClient())
 

@@ -122,6 +122,12 @@ except ImportError:
 def main() -> None:
     import argparse
 
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8")
+
     parser = argparse.ArgumentParser(
         description="MemTuner — Comprehensive Study Runner",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1504,7 +1510,7 @@ def _build_study_evaluation_scope(
     evaluation_horizon: int,
     holdout_fraction: float,
     query_window: tuple[float, float],
-) -> tuple[list[GoldQuery], dict[str, str]]:
+) -> tuple[list[GoldQuery], dict[str, str], list[str], dict[str, str | None]]:
     """Return the validation queries and memories available to retrieve them."""
     from benchmark.scenario.loader import GoldDatasetScenario
 
@@ -1517,16 +1523,23 @@ def _build_study_evaluation_scope(
     )
     scored_queries: list[GoldQuery] = []
     injected_memories: dict[str, str] = {}
+    query_user_ids: list[str] = []
+    memory_user_ids: dict[str, str | None] = {}
     for day in scenario.active_days():
         if day >= scenario.total_days():
             continue
-        scored_queries.extend(scenario.get_queries_for_day(day))
+        day_queries = scenario.get_queries_for_day(day)
+        scored_queries.extend(day_queries)
+        query_user_ids.extend(query.user_id for query in day_queries)
         day_events = scenario.get_events_for_day(day)
         if day_events is not None:
             injected_memories.update(
                 {event.id: event.content for event in day_events.memory_events}
             )
-    return scored_queries, injected_memories
+            memory_user_ids.update(
+                {event.id: event.user_id for event in day_events.memory_events}
+            )
+    return scored_queries, injected_memories, query_user_ids, memory_user_ids
 
 
 def _run_single_dataset(
@@ -1609,7 +1622,12 @@ def _run_single_dataset(
         0.0 if tuning_holdout_fraction == 0.0 else 1.0 - tuning_holdout_fraction
     )
     validation_end_fraction = 1.0 - final_test_fraction
-    scored_queries, injected_memories = _build_study_evaluation_scope(
+    (
+        scored_queries,
+        injected_memories,
+        query_user_ids,
+        memory_user_ids,
+    ) = _build_study_evaluation_scope(
         _preflight_ds,
         evaluation_horizon,
         tuning_holdout_fraction,
@@ -1646,7 +1664,10 @@ def _run_single_dataset(
     from benchmark.evaluation.leakage_checker import LeakageChecker
 
     leakage = LeakageChecker(min_overlap_chars=15).check(
-        [query.query for query in scored_queries], injected_memories
+        [query.query for query in scored_queries],
+        injected_memories,
+        query_user_ids=query_user_ids,
+        memory_user_ids=memory_user_ids,
     )
     leakage_metadata = {
         "status": "clean" if leakage.is_clean else "detected",
@@ -2014,6 +2035,11 @@ def _run_single_dataset(
     except Exception as _lb_err:
         print(f"  [warn] leaderboards.json export failed: {_lb_err}")
 
+    csv_path = paths.get("grid_csv")
+    if csv_path:
+        csv_path = str(_rename_csv_descriptively(Path(csv_path)))
+        paths["grid_csv"] = csv_path
+
     print(f"\n  Reports written to: {output_dir}")
     for name, path in sorted(paths.items()):
         if path and name != "viz_error":
@@ -2021,9 +2047,6 @@ def _run_single_dataset(
     if "viz_error" in paths:
         print(f"  [warn] Visualization failed: {paths['viz_error']}")
 
-    csv_path = paths.get("grid_csv")
-    if csv_path:
-        csv_path = str(_rename_csv_descriptively(Path(csv_path)))
     _trigger_report_generation(project_root)
     return Path(csv_path) if csv_path else None
 

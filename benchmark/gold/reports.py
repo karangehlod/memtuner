@@ -447,7 +447,7 @@ class ReportGenerator:
             path: Output file path.
         """
         data = cls.generate(report, format="json")
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
     @classmethod
@@ -463,7 +463,7 @@ class ReportGenerator:
             path: Output file path.
         """
         html = cls.generate(report, format="html")
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(html)
 
     @classmethod
@@ -479,5 +479,5 @@ class ReportGenerator:
             path: Output file path.
         """
         text = cls.generate(report, format="text")
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(text)

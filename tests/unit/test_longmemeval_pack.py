@@ -132,6 +132,7 @@ class TestLongMemEvalPack:
         assert len(dataset.queries) > 0
         assert len(dataset.events) > 0
         assert dataset.events[0].memory_events[0].id == "lme-8d68a4575101"
+        assert dataset.metadata["holdout_strategy"] == "user"
 
     def test_abstention_questions_excluded(self, longmemeval_data_dir: Path) -> None:
         """Questions ending in _abs are excluded from queries."""

@@ -52,11 +52,14 @@ class TestCliInit:
         assert output_path.exists()
         assert "Default config written" in result.output
 
-    def test_init_default_path(self, tmp_path: Path) -> None:
+    def test_init_default_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         runner = CliRunner()
-        with runner.isolated_filesystem(temp_dir=tmp_path):
-            result = runner.invoke(cli, ["init"])
-            assert result.exit_code == 0
+        monkeypatch.chdir(tmp_path)
+        result = runner.invoke(cli, ["init"])
+        assert result.exit_code == 0
+        assert (tmp_path / "configs" / "study_defaults.yaml").exists()
 
 
 @pytest.mark.integration

@@ -73,17 +73,20 @@ python scripts\arena_runner.py --systems native `
 
 Rules baked into this command:
 
-- **Datasets:** only the three with scorable temporal holdouts. SQuAD, CoQA,
-  PersonaChat, HotpotQA, MS MARCO, etc. are same-day-gold (doctor warns) —
-  static-retrieval smoke tests only, never in reported runs.
-- **No `--evaluation-horizon`, no `--workload`:** the horizon then follows each
-  dataset's natural span (LoCoMo 722d, LongMemEval 180d), which activates the
-  phase-4b archival-floor sweep naturally where the timeline supports it.
-  (A padded horizon can no longer empty the holdout window — fixed 2026-09-22 —
-  but natural spans remain the correct default.)
+- **Datasets:** only the three with scorable holdouts. LongMemEval uses a
+  deterministic user-level split so each held-out query retains its user's
+  complete history; LoCoMo and Synthetic Gold retain their temporal holdouts.
+  SQuAD, CoQA, PersonaChat, HotpotQA, MS MARCO, etc. are same-day-gold (doctor
+  warns) — static-retrieval smoke tests only, never in reported runs.
+- **No `--evaluation-horizon`, no `--workload`:** replay follows each dataset's
+  natural span. LongMemEval query partitions are by stable user groups rather
+  than its shared query day; LoCoMo and Synthetic Gold remain day-based. A
+  padded horizon can no longer empty the holdout window (fixed 2026-09-22), but
+  natural spans remain the correct default.
 - **Holdout:** `--test-holdout-fraction` defaults to 0.20; do not set it to 0
   for a reported run. Add `--final-test-holdout-fraction 0.10` when selecting
-  a deployable winner.
+  a deployable winner. For LongMemEval these fractions select disjoint stable
+  user groups; each selected user contributes all of their history and queries.
 - **Seeds:** 10 seeds × ≥3 memory types ⇒ N ≥ 30 per strategy, the minimum for
   publishable bootstrap CIs.
 - **Judge:** pinned in `configs/study_defaults.yaml` (`judge.model`), applied

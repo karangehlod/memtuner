@@ -267,6 +267,7 @@ class LongMemEvalPack(BenchmarkPack):
                 "dataset_tier": "agent_memory",
                 "longmemeval_profile": self._profile,
                 "evaluation_mode": "oracle_retrieval" if self._profile == "oracle" else "full_history",
+                "holdout_strategy": "user",
             },
         )
 

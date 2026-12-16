@@ -58,6 +58,18 @@ class TestBM25Adapter:
         assert len(adapter.documents) == len(sample_documents)
         assert adapter.build_time > 0
 
+    def test_initialization_duration_uses_monotonic_clock(
+        self, sample_documents, monkeypatch
+    ):
+        from benchmark.retrieval.strategies import bm25_adapter
+
+        monkeypatch.setattr(bm25_adapter.time, "time", lambda: 1.0)
+        adapter = BM25Adapter()
+
+        adapter.initialize(sample_documents)
+
+        assert adapter.build_time > 0
+
     def test_search(self, sample_documents):
         """Test BM25 search."""
         adapter = BM25Adapter()

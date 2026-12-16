@@ -5,6 +5,7 @@ Loads a scenario from a GoldDataset and exposes it through the BenchmarkScenario
 
 from __future__ import annotations
 
+import hashlib
 import logging
 
 from benchmark.gold.schema import GoldDataset, GoldDayEvents, GoldQuery
@@ -18,10 +19,10 @@ class GoldDatasetScenario(BenchmarkScenario):
 
     Wraps a GoldDataset and provides day-by-day access to events and queries.
 
-    test_frac=0.2 reserves the last 20% of days for evaluation only.
-    Events on those held-out days are never injected into the memory system;
-    only queries on those days are used for scoring.  Days before the split
-    are used for indexing (write phase) but their queries are excluded.
+    test_frac=0.2 reserves the last 20% of days for evaluation for temporal
+    datasets. Datasets declaring ``metadata["holdout_strategy"] == "user"``
+    instead reserve stable user groups and retain each selected user's full
+    history for evaluation.
     """
 
     def __init__(
@@ -37,15 +38,21 @@ class GoldDatasetScenario(BenchmarkScenario):
         Args:
             dataset: The gold dataset defining this scenario.
             evaluation_horizon: Override for total days. If None, uses max day from dataset.
-            test_frac: Fraction of days (from the end) to hold out as a test split.
-                Events on held-out days are not injected; only their queries are evaluated.
-                Must be in [0.0, 1.0).  Default 0.0 disables the split (original behaviour).
-            query_start_fraction: Inclusive fraction of the replay horizon at which queries
-                are scored. Defaults to the start of the holdout interval.
-            query_end_fraction: Exclusive fraction of the replay horizon at which queries
-                stop being scored. Defaults to the end of the replay horizon.
+            test_frac: Fraction of days (temporal datasets) or query users (user
+                holdout datasets) reserved for evaluation. Must be in [0.0, 1.0).
+                Default 0.0 disables the split (original behaviour).
+            query_start_fraction: Inclusive fraction of the replay horizon or stable
+                user ordering at which queries are scored. Defaults to the start of
+                the holdout interval.
+            query_end_fraction: Exclusive fraction of the replay horizon or stable
+                user ordering at which queries stop being scored.
         """
         self._dataset = dataset
+        self._uses_user_holdout = dataset.metadata.get("holdout_strategy") == "user"
+        self._ordered_query_users: list[str] = []
+        self._selected_user_ids: set[str] = set()
+        self._user_split_index = 0
+        self._user_holdout_active = False
         # Merge multiple GoldDayEvents that share the same day number.
         # This prevents data loss when normalization collapses day ranges.
         self._events_by_day: dict[int, GoldDayEvents] = {}
@@ -101,7 +108,41 @@ class GoldDatasetScenario(BenchmarkScenario):
         if query_end_fraction == 1.0:
             self._query_end_day = self._total_days
 
+        if self._uses_user_holdout:
+            self._configure_user_holdout(
+                test_frac, query_start_fraction, query_end_fraction
+            )
         self._warn_if_holdout_unscorable()
+
+    def _configure_user_holdout(
+        self,
+        test_frac: float,
+        query_start_fraction: float,
+        query_end_fraction: float,
+    ) -> None:
+        """Select reproducible, disjoint query-user groups for this run."""
+        self._ordered_query_users = sorted(
+            {query.user_id for query in self._dataset.queries},
+            key=lambda user_id: hashlib.sha256(user_id.encode("utf-8")).digest(),
+        )
+        user_count = len(self._ordered_query_users)
+        self._user_holdout_active = test_frac > 0.0
+        self._user_split_index = (
+            int(user_count * (1.0 - test_frac)) if test_frac > 0.0 else 0
+        )
+        start_fraction = query_start_fraction
+        if start_fraction == 0.0 and test_frac > 0.0:
+            start_fraction = 1.0 - test_frac
+        start_index = int(user_count * start_fraction)
+        end_index = (
+            user_count
+            if query_end_fraction == 1.0
+            else int(user_count * query_end_fraction)
+        )
+        selected_users = self._ordered_query_users[
+            max(self._user_split_index, start_index):end_index
+        ]
+        self._selected_user_ids = set(selected_users)
 
     def _warn_if_holdout_unscorable(self) -> None:
         """Warn when the holdout/query window cannot produce a meaningful score.
@@ -113,6 +154,39 @@ class GoldDatasetScenario(BenchmarkScenario):
           correct answers are never injected (typical for converted QA datasets
           that place each query on the same day as its source passage).
         """
+        if self._uses_user_holdout:
+            scored = [
+                query
+                for query in self._dataset.queries
+                if query.user_id in self._selected_user_ids
+            ]
+            if not scored:
+                logger.warning(
+                    "The selected user holdout window contains no queries — "
+                    "every metric will be 0.0. Increase the dataset or widen "
+                    "the query window."
+                )
+                return
+            injected_memory_ids = {
+                memory.id
+                for day_events in self._events_by_day.values()
+                for memory in day_events.memory_events
+                if memory.user_id in self._selected_user_ids
+            }
+            unreachable = sum(
+                1
+                for query in scored
+                if query.expected.memory_ids
+                and all(mid not in injected_memory_ids for mid in query.expected.memory_ids)
+            )
+            if unreachable == len(scored):
+                logger.warning(
+                    "All %d selected user holdout queries reference memories "
+                    "that are not present in their users' histories.",
+                    len(scored),
+                )
+            return
+
         scored = [
             q
             for day, queries in self._queries_by_day.items()
@@ -190,6 +264,20 @@ class GoldDatasetScenario(BenchmarkScenario):
         Returns:
             GoldDayEvents or None.
         """
+        if self._uses_user_holdout:
+            day_events = self._events_by_day.get(day)
+            if day_events is None:
+                return None
+            selected_events = [
+                event
+                for event in day_events.memory_events
+                if event.user_id in self._selected_user_ids
+            ]
+            return (
+                GoldDayEvents(day=day, memory_events=selected_events)
+                if selected_events
+                else None
+            )
         if self._split_day is not None and day >= self._split_day:
             # Return None rather than GoldDayEvents(memory_events=[]) — the Pydantic
             # model enforces min_length=1 on memory_events and would raise ValidationError.
@@ -209,6 +297,12 @@ class GoldDatasetScenario(BenchmarkScenario):
         Returns:
             List of queries (may be empty).
         """
+        if self._uses_user_holdout:
+            return [
+                query
+                for query in self._queries_by_day.get(day, [])
+                if query.user_id in self._selected_user_ids
+            ]
         if day < self._query_start_day or day >= self._query_end_day:
             return []
         return self._queries_by_day.get(day, [])
@@ -218,9 +312,15 @@ class GoldDatasetScenario(BenchmarkScenario):
         """Return the effective held-out fraction.
 
         Returns:
-            0.0 when no split is active, otherwise
-            (total_days - split_day) / total_days.
+            0.0 when no split is active, otherwise the held-out fraction of days
+            or users, according to the dataset's holdout strategy.
         """
+        if self._uses_user_holdout:
+            if not self._user_holdout_active or not self._ordered_query_users:
+                return 0.0
+            return (
+                len(self._ordered_query_users) - self._user_split_index
+            ) / len(self._ordered_query_users)
         if self._split_day is None:
             return 0.0
         return (self._split_basis - self._split_day) / self._split_basis

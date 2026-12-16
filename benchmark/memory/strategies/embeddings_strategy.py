@@ -271,7 +271,10 @@ class EmbeddingsStrategy(RetrievalStrategy):
                 _actual_dim = self._model.get_sentence_embedding_dimension() or 384
         except Exception:
             _actual_dim = 384
-        self._batch_size: int = _hw_embed_batch_size(_actual_dim)
+        _model_seq_len = getattr(self._model, "max_seq_length", None)
+        if not isinstance(_model_seq_len, int) or _model_seq_len <= 0:
+            _model_seq_len = 256
+        self._batch_size: int = _hw_embed_batch_size(_actual_dim, _model_seq_len)
 
         self._memories: dict[str, MemoryEvent] = {}
         self._embeddings: dict[str, np.ndarray] = {}

@@ -36,8 +36,8 @@ class ANNAdapter(RetrievalStrategy):
     def initialize(self, documents: list[dict[str, Any]]) -> None:
         """Initialize ANN index."""
         try:
-            start = time.time()
-            self.start_time = start
+            start = time.perf_counter()
+            self.start_time = time.time()
 
             # Try FAISS
             try:
@@ -73,7 +73,7 @@ class ANNAdapter(RetrievalStrategy):
                     # Network error or model not available, use fallback
                     self.use_faiss = False
                     self.embeddings = [self._simple_embedding(t) for t in texts]
-                    self.build_time = time.time() - start
+                    self.build_time = time.perf_counter() - start
                     return
 
                 # Build FAISS index
@@ -85,7 +85,7 @@ class ANNAdapter(RetrievalStrategy):
                 # Fallback: store embeddings directly
                 self.embeddings = [self._simple_embedding(t) for t in texts]
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize ANN: {e}")
@@ -93,7 +93,7 @@ class ANNAdapter(RetrievalStrategy):
     def search(self, query: str, top_k: int = 10) -> list[dict[str, Any]]:
         """Search using ANN."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             results = []
 
             if self.use_faiss:
@@ -139,7 +139,7 @@ class ANNAdapter(RetrievalStrategy):
                         "content": self.documents[doc_id],
                     })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)

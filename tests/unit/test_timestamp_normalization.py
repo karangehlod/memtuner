@@ -179,6 +179,16 @@ class TestNormalizeTimestamps:
         }
         assert required.issubset(meta.keys())
 
+    def test_dataset_metadata_is_preserved_when_normalization_applies(self):
+        ds = _make_dataset(event_days=[0, 50, 100], query_days=[291]).model_copy(
+            update={"metadata": {"holdout_strategy": "user"}}
+        )
+
+        normalized, meta = normalize_timestamps(ds)
+
+        assert meta["applied"] is True
+        assert normalized.metadata == ds.metadata
+
     def test_delta_days_equals_gap_minus_target(self):
         """delta_days == min_query_day - max_event_day - TARGET_GAP_DAYS."""
         event_days = [0, 100]

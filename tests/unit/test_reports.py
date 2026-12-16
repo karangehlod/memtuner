@@ -392,7 +392,7 @@ class TestReportGenerator:
             ReportGenerator.save_json(report, path)
 
             assert path.exists()
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             assert "metadata" in data
 
@@ -404,7 +404,7 @@ class TestReportGenerator:
             ReportGenerator.save_html(report, path)
 
             assert path.exists()
-            content = path.read_text()
+            content = path.read_text(encoding="utf-8")
             assert "<html>" in content.lower()
 
     def test_save_text(self) -> None:
@@ -415,7 +415,7 @@ class TestReportGenerator:
             ReportGenerator.save_text(report, path)
 
             assert path.exists()
-            content = path.read_text()
+            content = path.read_text(encoding="utf-8")
             assert "Dataset Report" in content
 
 

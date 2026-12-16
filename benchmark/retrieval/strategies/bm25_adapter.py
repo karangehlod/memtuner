@@ -58,8 +58,8 @@ class BM25Adapter(RetrievalStrategy):
             RuntimeError: If initialization fails.
         """
         try:
-            start = time.time()
-            self.start_time = start
+            start = time.perf_counter()
+            self.start_time = time.time()
 
             # Try to import rank_bm25, fallback to simple implementation
             bm25_factory: _BM25OkapiFactory | None = None
@@ -90,7 +90,7 @@ class BM25Adapter(RetrievalStrategy):
                 self.bm25 = bm25_factory(tokenized_corpus)
                 self.doc_ids = [d.get("id", "") for d in documents]
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize BM25: {e}")
@@ -113,7 +113,7 @@ class BM25Adapter(RetrievalStrategy):
             RuntimeError: If search fails.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             results = []
 
@@ -159,7 +159,7 @@ class BM25Adapter(RetrievalStrategy):
                         "content": content,
                     })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
 

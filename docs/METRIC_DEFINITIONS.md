@@ -344,12 +344,10 @@ actual weight footprint.
 
 ```
 ACTIVATION_FACTOR  = 12
-SEQ_LEN            = 256   (SentenceTransformers default max sequence length)
+SEQ_LEN            = model.max_seq_length, or 256 when unavailable
 FLOAT32_BYTES      = 4
 
 bytes_per_sample = SEQ_LEN × model_dim × FLOAT32_BYTES × ACTIVATION_FACTOR
-                 = 256 × model_dim × 4 × 12
-                 = 12288 × model_dim
 
 # Budget selection
 CUDA  : budget = torch.cuda.mem_get_info()[0] × 0.50    (free VRAM after model load)
@@ -366,6 +364,8 @@ CPU   : batch_size ∈ [32,   512]
 
 `ACTIVATION_FACTOR = 12` accounts for Q/K/V projections (3×), attention score
 matrix (1×), FFN up-projection (~4×), and FFN down-projection (~4×) per layer.
+The model's maximum sequence length is used so long-context models do not inherit
+the default 256-token estimate.
 
 ---
 

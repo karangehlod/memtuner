@@ -226,6 +226,18 @@ class TestANNAdapter:
         assert len(adapter.doc_ids) == len(sample_documents)
         assert adapter.build_time > 0
 
+    def test_initialization_duration_uses_monotonic_clock(
+        self, sample_documents, monkeypatch
+    ):
+        from benchmark.retrieval.strategies import ann_adapter
+
+        monkeypatch.setattr(ann_adapter.time, "time", lambda: 1.0)
+        adapter = ANNAdapter()
+
+        adapter.initialize(sample_documents)
+
+        assert adapter.build_time > 0
+
     def test_search(self, sample_documents):
         """Test ANN search."""
         adapter = ANNAdapter()
