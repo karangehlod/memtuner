@@ -32,3 +32,31 @@ def test_visualizer_discloses_partial_study_and_evaluation_context(tmp_path) -> 
         "reranker",
         "decay",
     ]
+
+
+@pytest.mark.unit
+def test_ci_comparison_renders_constant_recall_without_negative_error_bars(tmp_path) -> None:
+    from benchmark.reporting.study_visualizer import _require_matplotlib
+
+    result = SimpleNamespace(
+        success=True,
+        study_phase="phase1_baselines",
+        backend="native",
+        decay_policy="none",
+        recall_at_k=0.1301,
+        retrieval_strategy="bm25l",
+        total_queries=61,
+        correct_recalls=8,
+        latency_p50_ms=0.0,
+        latency_mean_ms=0.0,
+        latency_p99_ms=0.0,
+    )
+    visualizer = StudyVisualizer([result] * 10, tmp_path)
+    plt, _, np = _require_matplotlib()
+
+    try:
+        path = visualizer._plot_ci_comparison(plt, np)
+        assert (tmp_path / "ci_comparison.png").is_file()
+        assert path.endswith("ci_comparison.png")
+    finally:
+        plt.close("all")

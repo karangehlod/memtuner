@@ -1522,7 +1522,7 @@ class StudyVisualizer:
         """Strategy comparison with 95% bootstrap CI error bars.
 
         The leaderboard shows composite scores but hides uncertainty.
-        This chart shows mean ± CI for each strategy — strategies whose
+        This chart shows each strategy mean with its CI bounds — strategies whose
         CIs overlap are NOT statistically distinguishable. A '★' marks
         pairs where CIs don't overlap (p < 0.05 approx.).
         Also shows: correct query count annotation (e.g. '1468/1977').
@@ -1545,7 +1545,7 @@ class StudyVisualizer:
         x = np.arange(len(strategies))
 
         # ── Panel 1: Recall with CI error bars ───────────────────────────────
-        means, ci_lows, ci_highs, total_q, correct_q = [], [], [], [], []
+        means, ci_lower_bounds, ci_upper_bounds, total_q, correct_q = [], [], [], [], []
         for s in strategies:
             sub = self._by_strategy.get(s, [])
             vals = [r.recall_at_k for r in sub]
@@ -1562,18 +1562,21 @@ class StudyVisualizer:
             else:
                 ci_lo = ci_hi = m
             means.append(m)
-            ci_lows.append(m - ci_lo)
-            ci_highs.append(ci_hi - m)
+            ci_lower_bounds.append(ci_lo)
+            ci_upper_bounds.append(ci_hi)
             total_q.append(sum(r.total_queries for r in sub))
             correct_q.append(sum(r.correct_recalls for r in sub))
 
         axes[0].bar(x, means,
                     color=[_PALETTE[i % len(_PALETTE)] for i in range(len(strategies))],
-                    alpha=0.88,
-                    yerr=[ci_lows, ci_highs], capsize=6,
-                    error_kw={"elinewidth": 2, "ecolor": "black", "alpha": 0.7})
+                    alpha=0.88)
+        # Percentile bounds can be asymmetric or fall just outside the sample mean.
+        for xi, (ci_lo, ci_hi) in enumerate(zip(ci_lower_bounds, ci_upper_bounds)):
+            axes[0].vlines(xi, ci_lo, ci_hi, linewidth=2, color="black", alpha=0.7)
+            axes[0].hlines([ci_lo, ci_hi], xi - 0.08, xi + 0.08,
+                           linewidth=2, color="black", alpha=0.7)
         # Significance markers and query count annotations
-        for xi, (_m, _lo, _hi, tq, cq) in enumerate(zip(means, ci_lows, ci_highs, total_q, correct_q)):
+        for xi, (tq, cq) in enumerate(zip(total_q, correct_q)):
             # Correct/total annotation
             if tq > 0:
                 axes[0].text(xi, -0.04, f"{cq}/{tq}",
@@ -1581,9 +1584,8 @@ class StudyVisualizer:
                              transform=axes[0].get_xaxis_transform())
         # Mark significance between adjacent ranked strategies
         for i in range(len(strategies) - 1):
-            ci_high_i  = means[i]   + ci_highs[i]
-            ci_low_i1  = means[i+1] - ci_lows[i+1]
-            if means[i] > means[i+1] and ci_low_i1 > ci_high_i:
+            if (means[i] > means[i+1]
+                    and ci_lower_bounds[i+1] > ci_upper_bounds[i]):
                 mid_x = (x[i] + x[i + 1]) / 2
                 axes[0].text(mid_x, max(means[i], means[i+1]) + 0.03, "★",
                              ha="center", fontsize=12, color="green", fontweight="bold")
