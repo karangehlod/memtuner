@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from benchmark.gold.longmemeval_adapter import convert_longmemeval_to_gold
 from benchmark.packs.longmemeval.adapter import LongMemEvalPack, _generate_memory_id
 
 # ============================================================
@@ -227,6 +228,60 @@ class TestLongMemEvalPack:
         assert pack.required_files() == ["longmemeval_s_cleaned.json"]
         assert dataset.scenario == "longmemeval-small"
         assert dataset.metadata["evaluation_mode"] == "full_history"
+
+    def test_conversion_preserves_utf8_content(self, tmp_path: Path) -> None:
+        source = tmp_path / "longmemeval_s_cleaned.json"
+        output = tmp_path / "longmemeval_small_gold.json"
+        expected_content = "I like sushi 🍣."
+        source.write_text(
+            json.dumps(
+                [
+                    {
+                        "question_id": "q_utf8",
+                        "question_type": "single-session-user",
+                        "question": "What food do I like?",
+                        "answer": "sushi",
+                        "haystack_session_ids": ["s1"],
+                        "haystack_sessions": [
+                            [
+                                {
+                                    "role": "user",
+                                    "content": expected_content,
+                                    "has_answer": True,
+                                }
+                            ]
+                        ],
+                        "answer_session_ids": ["s1"],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        dataset = convert_longmemeval_to_gold(source, output, "longmemeval_small")
+
+        event = dataset.events[0].memory_events[0]
+        assert event.content == f"[user] {expected_content}"
+        assert dataset.scenario == "longmemeval-small"
+        assert dataset.metadata["longmemeval_profile"] == "small"
+        assert dataset.metadata["evaluation_mode"] == "full_history"
+        serialized = json.loads(output.read_text(encoding="utf-8"))
+        assert serialized["events"][0]["memory_events"][0]["content"] == event.content
+
+    def test_pack_load_reads_utf8_content(self, tmp_path: Path) -> None:
+        data = json.loads(json.dumps(SAMPLE_LONGMEMEVAL_DATA))
+        expected_content = "I like sushi 🍣."
+        data[0]["haystack_sessions"][0][0]["content"] = expected_content
+        (tmp_path / "longmemeval_s_cleaned.json").write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8"
+        )
+
+        pack = LongMemEvalPack(profile="small")
+        pack.load(tmp_path)
+        dataset = pack.to_gold_dataset(evaluation_horizon=30)
+
+        assert dataset.events[0].memory_events[0].content == f"[user] {expected_content}"
 
     def test_unknown_profile_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="Unknown LongMemEval profile"):

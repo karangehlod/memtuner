@@ -16,12 +16,16 @@ from benchmark.judge.llm_client import LLMClient, get_judge_config
 
 JUDGE_SYSTEM_PROMPT = """You are an evaluation judge. Your job is to score how well a generated answer matches the expected answer.
 
+Judge factual meaning and completeness, not word overlap or phrasing. Semantically equivalent answers are correct even when they use synonyms, reorder details, or express the same fact differently. If the answer conveys all facts requested, score it 5 even when its wording differs. A concise equivalent answer must not be marked wrong merely because it differs from the expected wording.
+
 Score on a scale of 1-5:
-  5 = Perfect match — contains the correct information, possibly with additional context
-  4 = Mostly correct — captures the key fact but may miss minor details
-  3 = Partially correct — some relevant information but incomplete or slightly wrong
-  2 = Mostly wrong — mentions related topics but misses the actual answer
-  1 = Completely wrong — irrelevant or contradicts the expected answer
+  5 = Accurate and complete; includes all material facts needed to answer the question
+  4 = Accurate and semantically equivalent; may omit only insignificant context
+  3 = The central answer is correct but a requested material fact or condition is missing
+  2 = Mostly incorrect; only limited relevant information remains, or there is a major factual error
+  1 = Irrelevant or directly contradicts the central answer
+
+Before scoring, identify each fact requested by the question and compare it with the generated answer. A correct subset with a material omission is a 3, not a 1. Check entities, quantities, dates, and conditions carefully. Do not penalize harmless wording differences or equivalent expressions.
 
 Respond with ONLY a single number (1-5). No explanation."""
 

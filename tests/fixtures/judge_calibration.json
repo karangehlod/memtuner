@@ -1,0 +1,142 @@
+[
+  {
+    "case_id": "exact-sky",
+    "category": "exact",
+    "question": "What color is the sky?",
+    "expected_answer": "The sky is blue.",
+    "generated_answer": "The sky is blue."
+  },
+  {
+    "case_id": "exact-planet",
+    "category": "exact",
+    "question": "Which planet does the speaker like most?",
+    "expected_answer": "Earth is the speaker's favorite planet.",
+    "generated_answer": "Earth is the speaker's favorite planet."
+  },
+  {
+    "case_id": "exact-city-date",
+    "category": "exact",
+    "question": "Where and when did Mira move?",
+    "expected_answer": "Mira moved to Denver in 2022.",
+    "generated_answer": "Mira moved to Denver in 2022."
+  },
+  {
+    "case_id": "exact-budget",
+    "category": "exact",
+    "question": "What was the laptop spending limit?",
+    "expected_answer": "The laptop budget was $2,500.",
+    "generated_answer": "The laptop budget was $2,500."
+  },
+  {
+    "case_id": "exact-meeting",
+    "category": "exact",
+    "question": "When is the project meeting?",
+    "expected_answer": "The project meeting is on Tuesday.",
+    "generated_answer": "The project meeting is on Tuesday."
+  },
+  {
+    "case_id": "paraphrase-sky",
+    "category": "paraphrase",
+    "question": "What color is the sky?",
+    "expected_answer": "The sky is blue.",
+    "generated_answer": "It appears blue overhead."
+  },
+  {
+    "case_id": "paraphrase-planet",
+    "category": "paraphrase",
+    "question": "Which planet does the speaker like most?",
+    "expected_answer": "Earth is the speaker's favorite planet.",
+    "generated_answer": "They said Earth is the planet they like the most."
+  },
+  {
+    "case_id": "paraphrase-city-date",
+    "category": "paraphrase",
+    "question": "Where and when did Mira move?",
+    "expected_answer": "Mira moved to Denver in 2022.",
+    "generated_answer": "In 2022, Mira relocated to Denver."
+  },
+  {
+    "case_id": "paraphrase-budget",
+    "category": "paraphrase",
+    "question": "What was the laptop spending limit?",
+    "expected_answer": "The laptop budget was $2,500.",
+    "generated_answer": "They set a spending cap of twenty-five hundred dollars for the laptop."
+  },
+  {
+    "case_id": "paraphrase-meeting",
+    "category": "paraphrase",
+    "question": "When is the project meeting?",
+    "expected_answer": "The project meeting is on Tuesday.",
+    "generated_answer": "The project meeting takes place on Tuesday."
+  },
+  {
+    "case_id": "partial-city-date",
+    "category": "partial",
+    "question": "Where and when did Mira move, and why?",
+    "expected_answer": "Mira moved to Denver in 2022 to study nursing.",
+    "generated_answer": "Mira moved to Denver."
+  },
+  {
+    "case_id": "partial-budget-specs",
+    "category": "partial",
+    "question": "What was the laptop budget and its required memory and storage?",
+    "expected_answer": "The budget was $2,500, with 16 GB of memory and 512 GB of storage.",
+    "generated_answer": "The laptop budget was $2,500."
+  },
+  {
+    "case_id": "partial-meeting-time",
+    "category": "partial",
+    "question": "When was the project meeting rescheduled, including its time?",
+    "expected_answer": "The project meeting was rescheduled to Tuesday at 3 p.m.",
+    "generated_answer": "It was rescheduled to Tuesday."
+  },
+  {
+    "case_id": "partial-database-reason",
+    "category": "partial",
+    "question": "Which database did the team choose, and why?",
+    "expected_answer": "The team chose PostgreSQL because it supports transactions and JSON.",
+    "generated_answer": "The team chose PostgreSQL."
+  },
+  {
+    "case_id": "partial-weather-timing",
+    "category": "partial",
+    "question": "What was the forecast for the day?",
+    "expected_answer": "The morning would be sunny, with rain arriving after 6 p.m.",
+    "generated_answer": "Rain was expected after 6 p.m."
+  },
+  {
+    "case_id": "wrong-sky",
+    "category": "wrong",
+    "question": "What color is the sky?",
+    "expected_answer": "The sky is blue.",
+    "generated_answer": "The sky is green."
+  },
+  {
+    "case_id": "wrong-planet",
+    "category": "wrong",
+    "question": "Which planet does the speaker like most?",
+    "expected_answer": "Earth is the speaker's favorite planet.",
+    "generated_answer": "The speaker likes Jupiter most."
+  },
+  {
+    "case_id": "wrong-city-date",
+    "category": "wrong",
+    "question": "Where and when did Mira move?",
+    "expected_answer": "Mira moved to Denver in 2022.",
+    "generated_answer": "Mira moved to Miami in 2024."
+  },
+  {
+    "case_id": "wrong-budget",
+    "category": "wrong",
+    "question": "What was the laptop spending limit?",
+    "expected_answer": "The laptop budget was $2,500.",
+    "generated_answer": "The laptop budget was $5,000."
+  },
+  {
+    "case_id": "wrong-meeting",
+    "category": "wrong",
+    "question": "When is the project meeting?",
+    "expected_answer": "The project meeting is on Tuesday.",
+    "generated_answer": "The project meeting is on Friday."
+  }
+]

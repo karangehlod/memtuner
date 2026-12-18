@@ -55,7 +55,11 @@ python scripts\prepare_datasets.py --convert --force
 # 2. Preflight — must warn on same-day datasets and pass locomo/longmemeval/synthetic
 memtuner doctor
 
-# 3. Stage A — the tuning study, JUDGE OFF (omit --ollama-url: the pinned
+# 3. Calibrate the configured local judge on synthetic cases, separate from
+#    benchmark evaluation. Stage B is blocked unless every case passes.
+python scripts\calibrate_judge.py
+
+# 4. Stage A — the tuning study, JUDGE OFF (omit --ollama-url: the pinned
 #    judge model without an endpoint is skipped with a warning). Judging every
 #    tuning cell is infeasible (~3 s/query × 470 queries × 141 cells × seeds);
 #    the judge runs in Stage B on the winner only.
@@ -63,7 +67,7 @@ python scripts\study_runner.py --mode full `
   --gold-dataset data\input\locomo10.json data\input\longmemeval_oracle_gold.json data\input\synthetic_gold.json `
   --seeds 42 123 456 777 1010 2024 3141 4242 5555 8888
 
-# 4. Stage B — freeze the Stage-A winner into configs/arena/baseline_rag.yaml
+# 5. Stage B — freeze the Stage-A winner into configs/arena/baseline_rag.yaml
 #    (see ARENA_PLAN task 1.6), then judge it on the answerable datasets:
 python scripts\arena_runner.py --systems native `
   --gold-dataset data\input\locomo10.json data\input\longmemeval_oracle_gold.json `
@@ -92,7 +96,13 @@ Rules baked into this command:
 - **Judge:** pinned in `configs/study_defaults.yaml` (`judge.model`), applied
   in Stage B and arena runs only. In Stage B the startup banner must print
   `LLM judge enabled: …` — without judge scores the winner cannot be compared
-  to anything external. Stage A deliberately runs judge-off.
+  to anything external. Stage A deliberately runs judge-off: a judge endpoint
+  in `.env` does not enable it; only an explicit `--ollama-url` does. Do not
+  pass that option until judge calibration passes.
+- **Judge calibration:** run `python scripts\calibrate_judge.py` against the
+  separate synthetic fixture before Stage B. Every exact/paraphrase score must
+  be 4–5, partial-answer scores 2–3, and clearly wrong answers 1–2. Any
+  out-of-band case fails the gate; do not tune on benchmark evaluation cases.
 
 After the run, copy `data/output/master_results.csv` (and the `study_*` dirs
 if feasible) back to the analysis machine and rebuild reports with

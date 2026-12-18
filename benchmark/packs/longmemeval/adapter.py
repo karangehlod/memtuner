@@ -123,7 +123,7 @@ class LongMemEvalPack(BenchmarkPack):
         """
         profile_path = self._resolve_profile_path(data_dir)
 
-        with open(profile_path) as f:
+        with profile_path.open(encoding="utf-8") as f:
             self._data = json.load(f)
 
         self._loaded = True

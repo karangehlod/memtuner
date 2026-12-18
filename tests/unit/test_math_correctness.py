@@ -660,6 +660,36 @@ class TestBugFixRegressions:
                     "best_bm25_weight", "best_retrieval_strategy"):
             assert key in recs, f"Missing key '{key}' in recommendations"
 
+    def test_study_strategy_ranking_uses_recall_not_composite(self) -> None:
+        """Study rankings and recommendations must reflect their documented Recall@K order."""
+        from benchmark.workload.study_scheduler import StudyRunResult
+
+        low_recall = StudyRunResult(
+            cell_id="low-recall", run_id="r1",
+            memory_type="episodic", retrieval_strategy="low-recall",
+            decay_policy="none", lambda_value=0.0, pruning_threshold=0.0,
+            workload_profile="medium_qpd", seed=42,
+            recall_at_k=0.10, precision_at_k=0.90, mrr=0.90,
+            study_phase="phase1_baselines", success=True,
+        )
+        high_recall = StudyRunResult(
+            cell_id="high-recall", run_id="r1",
+            memory_type="episodic", retrieval_strategy="high-recall",
+            decay_policy="none", lambda_value=0.0, pruning_threshold=0.0,
+            workload_profile="medium_qpd", seed=42,
+            recall_at_k=0.20, precision_at_k=0.10, mrr=0.10,
+            study_phase="phase1_baselines", success=True,
+        )
+
+        summary = StudyAggregator([low_recall, high_recall]).study_summary()
+        from benchmark.reporting.narrative_report import NarrativeReportGenerator
+        narrative = NarrativeReportGenerator().generate({"LongMemEval": summary})
+
+        assert summary["retrieval_strategy_ranking"][0]["retrieval_strategy"] == "high-recall"
+        assert summary["recommendations"]["best_retrieval_strategy"] == "high-recall"
+        assert "Top config     : high-recall" in narrative
+        assert "Recall@K    : 20.0%" in narrative
+
     def test_study_summary_records_holdout_protocol(self) -> None:
         """Merged reports must disclose whether their scores used a holdout."""
         from benchmark.workload.study_scheduler import StudyRunResult

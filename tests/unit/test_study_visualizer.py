@@ -1,4 +1,4 @@
-"""Tests for study visualization metadata that do not require matplotlib."""
+"""Tests for study visualization metadata and chart rendering."""
 
 from __future__ import annotations
 

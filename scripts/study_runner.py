@@ -461,25 +461,7 @@ Examples:
         args.skip_models = [m.strip() for m in _env_skip.split() if m.strip()]
         print(f"  [env] BENCHMARK_SKIP_MODELS={_env_skip}")
 
-    # Propagate judge settings into env vars so the study cell worker (which
-    # runs in-process) picks them up via benchmark.judge.llm_client.get_judge_config().
-    # Model resolution: --judge-model CLI flag > judge.model in the study config
-    # (pinned in configs/study_defaults.yaml so reported runs use one judge).
-    # Endpoint resolution: --ollama-url > BENCHMARK_JUDGE_BASE_URL from .env.
-    _judge_model = getattr(args, "judge_model", "")
-    if not _judge_model:
-        _judge_model = str(_study_cfg.get("judge", {}).get("model", "") or "")
-        if _judge_model:
-            args.judge_model = _judge_model
-    _judge_endpoint = args.ollama_url or os.environ.get("BENCHMARK_JUDGE_BASE_URL", "")
-    if _judge_model and _judge_endpoint:
-        os.environ["BENCHMARK_JUDGE_MODEL"] = _judge_model
-        os.environ.setdefault("BENCHMARK_JUDGE_BASE_URL", _judge_endpoint)
-        os.environ.setdefault("BENCHMARK_LLM_BASE_URL", _judge_endpoint)
-        print(f"  LLM judge enabled: {_judge_model} @ {_judge_endpoint}")
-    elif _judge_model:
-        print(f"  [warn] judge model '{_judge_model}' configured but no endpoint — "
-              "set --ollama-url or BENCHMARK_JUDGE_BASE_URL in .env; judge skipped.")
+    _configure_study_judge(args, _study_cfg)
 
     # ── Resolve dataset list ─────────────────────────────────────────────────
     data_dir = Path(project_root) / "data"
@@ -1704,12 +1686,7 @@ def _run_single_dataset(
         or os.environ.get("BENCHMARK_JUDGE_MODEL", "")
         or os.environ.get("BENCHMARK_LLM_MODEL", "")
     )
-    judge_endpoint = (
-        args.ollama_url
-        or os.environ.get("BENCHMARK_JUDGE_BASE_URL", "")
-        or os.environ.get("BENCHMARK_LLM_BASE_URL", "")
-        or os.environ.get("BENCHMARK_OPENAI_BASE_URL", "")
-    )
+    judge_endpoint = args.ollama_url or ""
     judge_configured = bool(judge_model and judge_endpoint)
     gold_answer_query_count = sum(bool(query.gold_answer) for query in scored_queries)
     if not judge_configured:
@@ -3074,22 +3051,39 @@ def _run_merge(args: argparse.Namespace) -> None:
 
 
 def _load_dotenv(project_root: str) -> None:
-    """Load .env file if present — no external dependency required."""
+    """Load .env using the project's standard parser and interpolation rules."""
     env_path = Path(project_root) / ".env"
     if not env_path.exists():
         return
-    import os
-    with open(env_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, val = line.partition("=")
-            key = key.strip()
-            val = val.strip().strip('"').strip("'")
-            if key and key not in os.environ:
-                os.environ[key] = val
+    from dotenv import load_dotenv
 
+    load_dotenv(dotenv_path=env_path, override=False)
+
+
+def _configure_study_judge(
+    args: argparse.Namespace,
+    study_config: Mapping[str, Any],
+) -> None:
+    """Enable judge calls only when an endpoint is explicitly passed to this study."""
+    judge_model = getattr(args, "judge_model", "") or str(
+        study_config.get("judge", {}).get("model", "") or ""
+    )
+    if judge_model:
+        args.judge_model = judge_model
+
+    judge_endpoint = args.ollama_url or ""
+    if judge_model and judge_endpoint:
+        os.environ["BENCHMARK_JUDGE_MODEL"] = judge_model
+        os.environ["BENCHMARK_JUDGE_BASE_URL"] = judge_endpoint
+        os.environ.setdefault("BENCHMARK_LLM_BASE_URL", judge_endpoint)
+        print(f"  LLM judge enabled: {judge_model} @ {judge_endpoint}")
+    else:
+        os.environ.pop("BENCHMARK_JUDGE_MODEL", None)
+        if judge_model:
+            print(
+                f"  [warn] judge model '{judge_model}' configured but no endpoint — "
+                "set --ollama-url to enable judging; judge skipped."
+            )
 
 if __name__ == "__main__":
     import multiprocessing

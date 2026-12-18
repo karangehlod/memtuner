@@ -35,7 +35,7 @@ class LongMemEvalAdapter(LongMemEvalPack):
             A GoldDataset instance.
         """
         if data_path.is_file():
-            with data_path.open() as fh:
+            with data_path.open(encoding="utf-8") as fh:
                 self._data = json.load(fh)
             self._loaded = True
         else:
@@ -122,8 +122,13 @@ def convert_longmemeval_to_gold(
         The generated GoldDataset.
     """
     pack = LongMemEvalPack()
+    for profile in ("small", "medium"):
+        candidate = LongMemEvalPack(profile=profile)
+        if input_path.name in candidate.required_files():
+            pack = candidate
+            break
     if input_path.is_file():
-        with input_path.open() as fh:
+        with input_path.open(encoding="utf-8") as fh:
             pack._data = json.load(fh)
         pack._loaded = True
     else:
@@ -131,7 +136,7 @@ def convert_longmemeval_to_gold(
     dataset = pack.to_gold_dataset(seed=42, evaluation_horizon=180)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w") as fh:
+    with output_path.open("w", encoding="utf-8") as fh:
         json.dump(dataset.model_dump(mode="json"), fh, indent=2)
 
     return dataset

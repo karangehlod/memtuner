@@ -316,7 +316,8 @@ class StudyAggregator(MatrixAggregator):
         original = self._successful
         try:
             self._successful = [r for r in strategy_cells if r.success]
-            return super().rank_by_retrieval_strategy()
+            ranked = super().rank_by_retrieval_strategy()
+            return sorted(ranked, key=lambda row: row["avg_recall"], reverse=True)
         finally:
             self._successful = original
 
