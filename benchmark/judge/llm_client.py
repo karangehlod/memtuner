@@ -11,6 +11,8 @@ Configuration via environment variables:
     BENCHMARK_LLM_BASE_URL: Base URL for the API
     BENCHMARK_LLM_API_KEY: API key (use "not-needed" for local)
     BENCHMARK_LLM_MODEL: Model name
+    BENCHMARK_LLM_MAX_TOKENS: Generation token limit (default: 500)
+    BENCHMARK_JUDGE_MAX_TOKENS: Judge token limit (default: generation limit)
 """
 
 from __future__ import annotations
@@ -32,6 +34,20 @@ class LLMConfig:
     temperature: float = 0.0  # Deterministic for benchmarking
 
 
+def _positive_int_env(name: str, default: int) -> int:
+    """Read a positive integer setting from the environment."""
+    raw_value = os.environ.get(name)
+    if raw_value is None:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
 def get_llm_config() -> LLMConfig:
     """Load LLM config from environment variables.
 
@@ -43,6 +59,7 @@ def get_llm_config() -> LLMConfig:
               or os.environ.get("BENCHMARK_OPENAI_BASE_URL", ""),
         api_key=os.environ.get("BENCHMARK_LLM_API_KEY", "not-needed"),
         model=os.environ.get("BENCHMARK_LLM_MODEL", ""),
+        max_tokens=_positive_int_env("BENCHMARK_LLM_MAX_TOKENS", 500),
     )
 
 
@@ -59,6 +76,10 @@ def get_judge_config() -> LLMConfig:
         base_url=os.environ.get("BENCHMARK_JUDGE_BASE_URL", llm_config.base_url),
         api_key=os.environ.get("BENCHMARK_JUDGE_API_KEY", llm_config.api_key),
         model=os.environ.get("BENCHMARK_JUDGE_MODEL", llm_config.model),
+        max_tokens=_positive_int_env(
+            "BENCHMARK_JUDGE_MAX_TOKENS",
+            llm_config.max_tokens,
+        ),
     )
 
 

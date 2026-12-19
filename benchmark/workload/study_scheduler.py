@@ -134,11 +134,9 @@ def _run_study_cell_worker(
             os.environ.pop("BENCHMARK_JUDGE_UNLOAD_EMBED", None)
 
         if _judge_model and _judge_url:
-            try:
-                from benchmark.judge.evaluator import EndToEndEvaluator
-                _answer_evaluator = EndToEndEvaluator(judge_method="llm_judge")
-            except Exception:
-                pass  # judge unavailable — benchmark still runs without it
+            from benchmark.judge.evaluator import EndToEndEvaluator
+
+            _answer_evaluator = EndToEndEvaluator(judge_method="llm_judge")
 
         composer = BenchmarkComposer()
         # Use pre-loaded dataset if available — avoids re-parsing 2.7 MB JSON per cell

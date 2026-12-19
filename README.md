@@ -840,7 +840,49 @@ Typically saves 30–50% of Phase 4 cells when optimal λ is found at 0.01–0.0
 
 ## Results
 
-### LoCoMo (10 conversations, 1,977 queries, 5,879 memories)
+### Stage B — local native-stack validation (2026-12-19)
+
+This run evaluated the frozen native configuration on a 20% temporal holdout.
+All six dataset/seed cells completed successfully. These are preliminary local
+measurements of one configuration, not results from a complete five-phase
+tuning run or a quality pass/fail test.
+
+| Dataset profile | Successful cells | Held-out queries per cell | Recall@10 | Precision@10 | MRR | NDCG | LLM judge score¹ | Judge coverage | Composite² |
+|-----------------|-------------------|---------------------------|-----------|--------------|-----|------|------------------|----------------|------------|
+| LoCoMo (`locomo10.json`) | 3/3 | 1,229 | 0.3246 | 0.0437 | 0.2024 | 0.2177 | 0.5087 | 951/1,229 | 0.2062 |
+| LongMemEval Oracle (`longmemeval_oracle_gold.json`) | 3/3 | 94 | 0.3354 | 0.6000 | 0.7264 | 0.6064 | 0.4574 | 94/94 | 0.5794 |
+
+**Configuration and environment:** native full-memory stack; hybrid retrieval
+with `BAAI/bge-base-en-v1.5` (sentence-transformers), BM25 weight 0.20,
+top-K 10, no reranker, and no decay. The local Hugging Face judge was
+`nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16`; generation/judge token limits were
+128/16. Stage A's separate synthetic judge calibration passed 20/20 cases.
+The run used Windows 11, Python 3.12.10, and an NVIDIA RTX PRO 3000 Blackwell
+Laptop GPU. The exact cached BGE model revision was not recorded.
+
+¹ The judge score is the mean 1–5 judge rating divided by 5 (normalized
+0.2–1.0); it is not a percentage of answers judged correct. The LoCoMo holdout
+contained 278 queries without a gold answer, so they were not judge-scored.
+² Composite is MemTuner's internal retrieval score; it is not a
+cross-system comparison metric.
+
+**Interpretation limits:** all three seed-labeled native runs produced
+identical retrieval and judge metrics. In this native path the seed labels do
+not create independent samples, so these results do not support seed-based
+confidence intervals or variability claims. LongMemEval here is the 94-query
+Oracle profile, not the full-haystack profile specified for the arena report.
+Its seed-42 p99 latency was 12,234 ms, while seeds 123 and 456 reported 63 ms;
+with 94 observations, nearest-rank p99 is the maximum. No per-query latency
+trace was saved to identify the outlier.
+
+Treat these numbers as **preliminary**, not publication-ready under
+[`docs/ARENA_PLAN.md`](docs/ARENA_PLAN.md): that protocol calls for at least
+10 baseline seeds, a second-judge agreement check, a human spot-check, and
+traceable raw per-query judge outputs. The local run reports are under
+`data/output/stage_b_nemotron_hf_20261218_venv_utf8/` (LoCoMo run
+`aae58ff88432`; LongMemEval run `7257cbbc098e`).
+
+### Existing multi-phase tuning run — LoCoMo (10 conversations, 1,977 queries, 5,879 memories)
 
 > Measured on Apple Silicon MPS. Phase 5 CrossEncoder cells require CUDA and were skipped on this machine.
 

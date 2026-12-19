@@ -1,0 +1,8 @@
+# Frozen from the 2026-12-16 Stage A run.
+# Uses the validation-selected LongMemEval winner for the Stage B core datasets.
+# Stage A final test completed on a disjoint 10% holdout across 10 seeds.
+baseline:
+  retrieval_strategy: hybrid
+  embedding_model: BAAI/bge-base-en-v1.5
+  embedding_backend: sentence-transformers
+  bm25_weight: 0.2

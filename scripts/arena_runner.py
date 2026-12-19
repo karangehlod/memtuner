@@ -126,6 +126,15 @@ def _resolve_judge(args: argparse.Namespace) -> tuple[str, str]:
     return model, endpoint
 
 
+def _configure_judge_environment(model: str, endpoint: str) -> None:
+    """Configure both evaluator roles, preserving an explicit generator model."""
+    os.environ["BENCHMARK_JUDGE_MODEL"] = model
+    os.environ.setdefault("BENCHMARK_JUDGE_BASE_URL", endpoint)
+    os.environ.setdefault("BENCHMARK_LLM_BASE_URL", endpoint)
+    if not os.environ.get("BENCHMARK_LLM_MODEL"):
+        os.environ["BENCHMARK_LLM_MODEL"] = model
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="MemTuner Arena Runner")
     parser.add_argument("--systems", nargs="+", required=True,
@@ -157,9 +166,7 @@ def main() -> int:
     # ── Judge enforcement (ARENA_PLAN ground rule 6) ─────────────────────────
     judge_model, judge_endpoint = _resolve_judge(args)
     if judge_model and judge_endpoint:
-        os.environ["BENCHMARK_JUDGE_MODEL"] = judge_model
-        os.environ.setdefault("BENCHMARK_JUDGE_BASE_URL", judge_endpoint)
-        os.environ.setdefault("BENCHMARK_LLM_BASE_URL", judge_endpoint)
+        _configure_judge_environment(judge_model, judge_endpoint)
         print(f"  LLM judge: {judge_model} @ {judge_endpoint}")
     elif args.allow_no_judge:
         print("  [warn] Running WITHOUT a judge — cross-system comparison is "

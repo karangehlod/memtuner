@@ -103,6 +103,14 @@ Rules baked into this command:
   separate synthetic fixture before Stage B. Every exact/paraphrase score must
   be 4–5, partial-answer scores 2–3, and clearly wrong answers 1–2. Any
   out-of-band case fails the gate; do not tune on benchmark evaluation cases.
+- **LLM token budgets:** both roles default to 500 tokens. Configure
+  `BENCHMARK_LLM_MAX_TOKENS` for answer generation and
+  `BENCHMARK_JUDGE_MAX_TOKENS` for judging; an unset judge limit inherits the
+  generation limit. The arena runner uses the judge model for generation when
+  `BENCHMARK_LLM_MODEL` is unset, while preserving an explicitly configured
+  generation model. For the locally calibrated Nemotron setup, set generation
+  to 128 and judge to 16 before calibration and Stage B; recalibrate after
+  changing the model or either limit.
 
 After the run, copy `data/output/master_results.csv` (and the `study_*` dirs
 if feasible) back to the analysis machine and rebuild reports with
