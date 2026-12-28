@@ -51,11 +51,21 @@ wires `RecallEvaluator` (`recall.py`) and `StandardPrecisionEvaluator`
 `RecallAtKEvaluator` changes nothing in a report. See
 [METRIC_DEFINITIONS.md §6](docs/METRIC_DEFINITIONS.md).
 
-**Durations use `time.perf_counter()`, never `time.time()`.** `time.time()`
-resolves to ~15.6 ms on Windows, which silently quantizes every per-query
-latency to 0 or a multiple of the tick. `time.time()` is correct only for
-wall-clock timestamps stored on a memory (`{"timestamp": ...}`) and for ages
-compared against them.
+**Durations use `time.perf_counter()` — not `time.time()`, and not
+`time.monotonic()`.** On Windows both resolve to one ~15.6 ms timer tick, which
+silently quantizes every per-query latency to 0 or a tick multiple. `time.time()`
+is correct only for wall-clock timestamps stored on a memory
+(`{"timestamp": ...}`) and ages compared against them; `monotonic()` is fine for
+second-scale phase timers. The latency the study *reports* comes from
+`ReadResponse.latency_ms`, built in `memory/long_term/base_store.py` and
+`memory/short_term/*` — not from `memory/adapters/`, which is a separate
+leaderboard path. Check which layer you are in before trusting a timing fix.
+
+**The judge needs two endpoints, not one.** Answer generation reads
+`BENCHMARK_LLM_BASE_URL`; judging reads `BENCHMARK_JUDGE_BASE_URL`. Configuring
+only one leaves the other on its `.env` value and every cell fails. CLI flags
+must override `.env` — `_load_repo_env()` runs first, so `os.environ.setdefault`
+in a flag handler makes that flag a silent no-op.
 
 **Results are only comparable within one protocol.** Holdout fraction,
 evaluation horizon/workload window, K, and leakage handling all change which

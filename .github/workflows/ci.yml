@@ -41,6 +41,11 @@ jobs:
       - name: Lint (ruff)
         run: python -m ruff check benchmark/ scripts/
 
+      # CONTRIBUTING tells contributors mypy must pass in strict mode; enforce it
+      # here so that promise is real. `strict = true` is set in pyproject.toml.
+      - name: Type check (mypy --strict)
+        run: python -m mypy benchmark/
+
       - name: Unit + contract tests
         run: python -m pytest tests/ -m "unit or contract" -q --tb=short
 

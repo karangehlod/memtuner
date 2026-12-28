@@ -570,7 +570,7 @@ class ScenarioRunner:
 
         async def process_query_async(gold_query: GoldQuery) -> dict[str, Any]:
             """Process single query in background task."""
-            start = time.monotonic()
+            start = time.perf_counter()
 
             read_query = ReadQuery(
                 query=gold_query.query,
@@ -598,7 +598,7 @@ class ScenarioRunner:
                 retrieved_memories = []
                 latency_ms = 0.0
 
-            elapsed = time.monotonic() - start
+            elapsed = time.perf_counter() - start
 
             return {
                 "gold_query": gold_query,

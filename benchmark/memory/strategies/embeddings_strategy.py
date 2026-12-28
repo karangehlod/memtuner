@@ -120,7 +120,14 @@ _QUERY_EMB_CACHE: dict[str, np.ndarray] = {}
 # Key: "model_name:device:corpus_hash"  Value: (matrix, ids, norms, faiss_index_or_None)
 _INDEX_CACHE: dict[str, tuple[np.ndarray, list[str], np.ndarray, _FaissIndex | None]] = {}
 _INDEX_CACHE_ORDER: deque[str] = deque()  # popleft() is O(1) vs list.pop(0) O(N)
-_INDEX_CACHE_MAX = 16  # 16 × ~17MB bge-base matrices ≈ 272MB; well within 64GB RAM
+# Capacity is a memory budget, not an entry count: one cached matrix on the
+# 5,879-memory LoCoMo corpus is 8.6 MB at 384-dim but 57.4 MB at 2560-dim, so a
+# flat ceiling of 16 spanned 138 MB to 919 MB. The budget is pinned to that
+# previous worst case (16 × 57.4 MB), so large-model runs keep the footprint they
+# already had while small-model runs stop evicting entries they could have kept.
+_INDEX_CACHE_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB
+# Hard entry cap, so a pathologically tiny corpus cannot grow the dict unbounded.
+_INDEX_CACHE_MAX = 128
 
 
 # Effectiveness counters. Entry count alone cannot distinguish "cache is full
@@ -150,14 +157,45 @@ def record_index_cache_miss() -> None:
     _INDEX_CACHE_STATS["misses"] += 1
 
 
-def _evict_index_cache_if_needed() -> None:
+def index_cache_capacity_for(bytes_per_entry: int) -> int:
+    """Return how many matrices of this size fit the cache budget.
+
+    Args:
+        bytes_per_entry: Size of one encoded corpus matrix.
+
+    Returns:
+        Admissible entry count, at least 1 and at most the hard entry cap.
+    """
+    if bytes_per_entry <= 0:
+        return _INDEX_CACHE_MAX
+    return max(1, min(_INDEX_CACHE_MAX, _INDEX_CACHE_MAX_BYTES // bytes_per_entry))
+
+
+def _index_cache_bytes() -> int:
+    """Total bytes held by cached embedding matrices."""
+    return sum(int(entry[0].nbytes) for entry in _INDEX_CACHE.values())
+
+
+def _evict_index_cache_if_needed(incoming_bytes: int = 0) -> None:
+    """Evict least-recently-used entries until `incoming_bytes` fits the budget.
+
+    Args:
+        incoming_bytes: Size of the matrix about to be inserted. Zero keeps the
+            previous entry-count-only behaviour for callers that cannot size it.
+    """
     import logging as _logging
     _log = _logging.getLogger(__name__)
-    while len(_INDEX_CACHE) >= _INDEX_CACHE_MAX:
+    while _INDEX_CACHE_ORDER and (
+        len(_INDEX_CACHE) >= _INDEX_CACHE_MAX
+        or _index_cache_bytes() + incoming_bytes > _INDEX_CACHE_MAX_BYTES
+    ):
         evicted_key = _INDEX_CACHE_ORDER.popleft()
         _INDEX_CACHE.pop(evicted_key, None)
         _INDEX_CACHE_STATS["evictions"] += 1
-        _log.debug("[INDEX_CACHE] Evicted %r (%d → %d entries)", evicted_key, _INDEX_CACHE_MAX, len(_INDEX_CACHE))
+        _log.debug(
+            "[INDEX_CACHE] Evicted %r (%d entries, %.0f MB remain)",
+            evicted_key, len(_INDEX_CACHE), _index_cache_bytes() / 1048576,
+        )
 
 
 from benchmark.memory.interfaces.retrieval_strategy import RetrievalStrategy
@@ -375,7 +413,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
             _full_hash = hashlib.md5("|".join(sorted(_all_ids)).encode()).hexdigest()[:16]
             _full_key = f"{self._model_name}:{self._backend}:{_full_hash}"
             if _full_key not in _INDEX_CACHE:
-                _evict_index_cache_if_needed()
+                _evict_index_cache_if_needed(int(self._embedding_matrix.nbytes))
                 _INDEX_CACHE[_full_key] = (self._embedding_matrix, list(self._embedding_ids), self._norms, None)
                 _INDEX_CACHE_ORDER.append(_full_key)
             return
@@ -510,7 +548,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
                 _lg.getLogger(__name__).warning("faiss index build failed (%s) — using numpy", _fe)
                 self._faiss_index = None
 
-        _evict_index_cache_if_needed()
+        _evict_index_cache_if_needed(int(self._embedding_matrix.nbytes))
         # Store a COPY of ids in the cache — incremental appends on self._embedding_ids
         # must never mutate the cached list (which would corrupt every future cache hit).
         _INDEX_CACHE[_index_key] = (self._embedding_matrix, list(ids), self._norms, self._faiss_index)

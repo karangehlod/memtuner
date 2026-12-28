@@ -9,16 +9,35 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased] — will become 0.1.0 after cloud validation run
 
 ### Fixed (2026-12-29)
-- **Per-query latency was quantized to ~15.6 ms on Windows.** Memory and
-  retrieval adapters measured durations with `time.time()`, whose resolution is
-  one system timer tick on Windows (measured: 0.015625 s). Every in-memory read
-  therefore recorded as 0.0 ms and the reported P50/P90/P99 collapsed onto
+- **Per-query latency was quantized to ~15.6 ms on Windows.** Both `time.time()`
+  *and* `time.monotonic()` resolve to a single system timer tick on Windows
+  (measured: 0.015625 s for each; `perf_counter` is 1e-07 s). Every in-memory
+  read therefore recorded as 0.0 ms and the reported P50/P90/P99 collapsed onto
   multiples of the tick — a verified run reported `p50:16.0ms p90:31.0ms
-  p99:32.0ms` for its winning cell, and `p50=0.0ms` for every semantic cell.
-  All 103 duration sites now use `time.perf_counter()`;
-  `time.time()` remains only for wall-clock timestamps stored on a memory.
+  p99:32.0ms` for its winning cell and `p50=0.0ms` for every semantic cell.
+  Fixed in the reported-latency path (`memory/long_term/base_store.py`,
+  `memory/short_term/*`, `memory/external/*_store.py`), in the
+  leaderboard/adapter path (103 sites across `memory/adapters/` and
+  `retrieval/strategies/`), and in the analyze/sweep/scaling report paths.
+  `time.time()` remains only for wall-clock timestamps stored on a memory;
+  second-scale phase timers still use `monotonic()`, where tick resolution is
+  irrelevant. Re-verified on LoCoMo: latencies now read 0.1–19.2 ms with real
+  variance instead of 0.0/16.0/32.0.
   **Latency figures measured on Windows before this fix are not comparable with
   figures measured after it.** Recall/precision/MRR/NDCG are unaffected.
+- **An explicit `--judge-url` was silently ignored when `.env` set the same
+  variable.** `_configure_judge_environment()` used `os.environ.setdefault()`,
+  but `_load_repo_env()` runs first, so the flag became a no-op: the run printed
+  "LLM judge: model @ \<flag url\>" while actually calling the `.env` endpoint.
+  CLI flags now win over `.env` for the judge endpoint, matching normal
+  configuration precedence. A deliberately separate generator endpoint is still
+  preserved.
+- **`--ollama-url` could strand the answer generator.** Judging drives two roles;
+  the flag forces the judge endpoint but intentionally leaves an
+  already-configured generator alone, so a stale `BENCHMARK_LLM_BASE_URL`
+  survived and every cell failed with `Cannot connect to LLM at <url>` naming an
+  endpoint the operator never passed (verified: 0/6 cells). The runner now warns
+  up front, naming both endpoints and how to reconcile them.
 - **`memtuner doctor` crashed whenever stdout was redirected on Windows.** The
   report's box-drawing characters cannot be encoded in cp1252, so the documented
   first step of the workflow failed with `UnicodeEncodeError` into any log file
@@ -46,16 +65,37 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   Artifacts are now per `(run, cell)` and created owner-only (`0600`).
 
 ### Added (2026-12-29)
+- `benchmark/py.typed` (PEP 561), declared as package data and verified present
+  in a built wheel. `benchmark/` is maintained under `mypy --strict`, but
+  without the marker every downstream type checker ignored those annotations.
 - Index-cache effectiveness counters (`index_cache_stats()`), reported per phase
-  as `embed-cache=N/MAX (hits=… misses=… evictions=…)`. Entry count alone could
-  not distinguish a full, working cache from a thrashing one.
+  alongside bytes used. Entry count alone could not distinguish a full, working
+  cache from a thrashing one; measurement showed Phase 2 at a 0% hit rate
+  (0 hits / 24 misses / 8 evictions) and Phase 3 at 41% (18/26/10), both pinned
+  at the 16-entry ceiling.
+- The index cache is now bounded by a **memory budget** rather than a flat entry
+  count. One cached matrix on the 5,879-memory LoCoMo corpus is 8.6 MB at
+  384-dim but 57.4 MB at 2560-dim, so the old ceiling of 16 spanned 138 MB to
+  919 MB — the code comment claimed 272 MB. The budget is pinned to that
+  previous worst case (1 GiB), which keeps large-model runs at the footprint
+  they already had (17 entries at 2560-dim) while letting bge-base hold 59
+  instead of 16.
 - `CLAUDE.md` — repository guide for coding agents, including the invariants
   that are easiest to get wrong (two evaluator families, the duration-clock
   rule, protocol comparability, dataset licensing).
 - `docs/README.md` — documentation index; five previously unreachable docs are
   now linked.
-- CI runs a `windows-latest` leg and smoke-tests the real CLI entry points with
-  stdout redirected — the combination that would have caught the crash above.
+- CI runs a `windows-latest` leg, enforces `mypy --strict` (already clean, and
+  promised by CONTRIBUTING but previously unenforced), and smoke-tests the real
+  CLI entry points with stdout redirected — the combination that would have
+  caught the crash above.
+- `tests/integration/test_judge_pipeline_live.py` — the retrieve → generate →
+  judge path against a real loopback HTTP server (stdlib, no model weights, no
+  GPU). It previously had no automated coverage at all: existing tests mock
+  `httpx` or inject a fake client, and a study run silently skips judging when
+  no endpoint is configured. Covers URL joining, the two-call generator/judge
+  shape, 1–5 → 0–1 score normalization, `token_f1` staying offline, and an
+  unreachable endpoint reporting unavailable rather than fabricating a score.
 
 ### Documentation (2026-12-29)
 - The README's historical Phase 1–5 tables are now stamped as predating the

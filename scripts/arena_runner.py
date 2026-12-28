@@ -158,9 +158,19 @@ def _resolve_judge(args: argparse.Namespace) -> tuple[str, str]:
 
 
 def _configure_judge_environment(model: str, endpoint: str) -> None:
-    """Configure both evaluator roles, preserving an explicit generator model."""
+    """Configure both evaluator roles from the explicit judge selection.
+
+    Precedence: an explicit CLI endpoint wins over `.env`. `_load_repo_env()`
+    runs before argument handling, so using `setdefault` here made `--judge-url`
+    a silent no-op whenever `.env` defined the variable — the run would announce
+    the flag's endpoint while actually calling the one from `.env`.
+
+    The generator keeps `setdefault` semantics so a deliberately split
+    generator/judge deployment still works; only the judge endpoint, which is
+    exactly what this flag names, is forced.
+    """
     os.environ["BENCHMARK_JUDGE_MODEL"] = model
-    os.environ.setdefault("BENCHMARK_JUDGE_BASE_URL", endpoint)
+    os.environ["BENCHMARK_JUDGE_BASE_URL"] = endpoint
     os.environ.setdefault("BENCHMARK_LLM_BASE_URL", endpoint)
     if not os.environ.get("BENCHMARK_LLM_MODEL"):
         os.environ["BENCHMARK_LLM_MODEL"] = model

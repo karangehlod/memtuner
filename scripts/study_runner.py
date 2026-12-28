@@ -1928,11 +1928,14 @@ def _run_single_dataset(
             from benchmark.memory.strategies.bm25_strategy import _BM25_CORPUS_CACHE
             from benchmark.memory.strategies.embeddings_strategy import (
                 _INDEX_CACHE,
-                _INDEX_CACHE_MAX,
+                _INDEX_CACHE_MAX_BYTES,
+                _index_cache_bytes,
                 index_cache_stats,
             )
             _stats = index_cache_stats()
-            cache_info = (f"  embed-cache={len(_INDEX_CACHE)}/{_INDEX_CACHE_MAX} entries "
+            cache_info = (f"  embed-cache={len(_INDEX_CACHE)} entries "
+                          f"{_index_cache_bytes() / 1048576:.0f}/"
+                          f"{_INDEX_CACHE_MAX_BYTES / 1048576:.0f} MB "
                           f"(hits={_stats['hits']} misses={_stats['misses']} "
                           f"evictions={_stats['evictions']})  "
                           f"bm25-cache={len(_BM25_CORPUS_CACHE)} entries")
@@ -3065,6 +3068,36 @@ def _load_dotenv(project_root: str) -> None:
     load_dotenv(dotenv_path=env_path, override=False)
 
 
+def describe_evaluator_endpoints(judge_endpoint: str) -> str | None:
+    """Describe a generator/judge endpoint split that the operator may not expect.
+
+    Judging drives two roles: the answer generator (`BENCHMARK_LLM_BASE_URL`) and
+    the judge (`BENCHMARK_JUDGE_BASE_URL`). `--ollama-url` forces the judge but
+    deliberately leaves an already-configured generator alone, so a stale `.env`
+    value silently keeps serving generation — previously surfacing only as
+    per-cell "Cannot connect to LLM at <url>" failures naming an endpoint the
+    operator never passed.
+
+    Args:
+        judge_endpoint: The endpoint passed on the command line, if any.
+
+    Returns:
+        A warning naming both endpoints, or None when they agree, the generator
+        is unset (it inherits the judge endpoint), or no judge was requested.
+    """
+    if not judge_endpoint:
+        return None
+    generator_endpoint = os.environ.get("BENCHMARK_LLM_BASE_URL", "")
+    if not generator_endpoint or generator_endpoint == judge_endpoint:
+        return None
+    return (
+        f"  [warn] answer generation will use {generator_endpoint} "
+        f"(from the environment), not the judge endpoint {judge_endpoint}.\n"
+        "         Both must be reachable or every cell fails. Unset "
+        "BENCHMARK_LLM_BASE_URL to route generation to the judge endpoint."
+    )
+
+
 def _configure_study_judge(
     args: argparse.Namespace,
     study_config: Mapping[str, Any],
@@ -3078,10 +3111,13 @@ def _configure_study_judge(
 
     judge_endpoint = args.ollama_url or ""
     if judge_model and judge_endpoint:
+        endpoint_note = describe_evaluator_endpoints(judge_endpoint)
         os.environ["BENCHMARK_JUDGE_MODEL"] = judge_model
         os.environ["BENCHMARK_JUDGE_BASE_URL"] = judge_endpoint
         os.environ.setdefault("BENCHMARK_LLM_BASE_URL", judge_endpoint)
         print(f"  LLM judge enabled: {judge_model} @ {judge_endpoint}")
+        if endpoint_note:
+            print(endpoint_note)
     else:
         os.environ.pop("BENCHMARK_JUDGE_MODEL", None)
         if judge_model:

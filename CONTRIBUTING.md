@@ -17,7 +17,14 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 
 # 3. Install in editable mode with all dev extras
 pip install -e ".[dev]"
+
+# 4. Install the git hooks (ruff lint + format, staged files only)
+pip install pre-commit
+pre-commit install
 ```
+
+Large corpora additionally benefit from the optional ANN index, which `[dev]`
+does not pull in: `pip install -e ".[ann]"`.
 
 ---
 
@@ -41,20 +48,29 @@ python -m pytest tests/unit/ tests/contract/ --cov=benchmark --cov-report=term-m
 
 ## Code style
 
-This project uses [ruff](https://docs.astral.sh/ruff/) for linting/formatting and [mypy](https://mypy.readthedocs.io/) for type checking.
+This project uses [ruff](https://docs.astral.sh/ruff/) for linting and
+[mypy](https://mypy.readthedocs.io/) for type checking.
 
 ```bash
-# Lint
+# Lint — must be clean
 ruff check benchmark/ tests/
 
-# Format
-ruff format benchmark/ tests/
+# Lint with autofix
+ruff check benchmark/ tests/ --fix
 
-# Type check
+# Type check (strict mode is configured in pyproject.toml)
 mypy benchmark/
+
+# Format only the files you are already changing
+ruff format path/to/changed_file.py
 ```
 
-CI enforces both. Fix all lint errors before opening a PR.
+CI enforces `ruff check` and `mypy benchmark/` on every push and pull request.
+
+`ruff format` is deliberately **not** a CI gate: most of the tree predates it
+and a repo-wide reformat would bury real changes in churn. The pre-commit hook
+formats only your staged files, which is the intended scope — do not run
+`ruff format` across files you did not otherwise touch.
 
 ---
 
@@ -92,7 +108,6 @@ A retrieval strategy ranks memories given a query.
 Before opening a PR, verify:
 
 - [ ] `ruff check` passes with zero errors
-- [ ] `ruff format --check` passes (no reformatting needed)
 - [ ] `mypy benchmark/` passes in strict mode
 - [ ] All unit tests pass: `pytest tests/unit/ -q`
 - [ ] Math correctness tests pass: `pytest tests/unit/test_math_correctness.py -v`

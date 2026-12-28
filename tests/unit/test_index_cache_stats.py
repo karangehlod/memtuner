@@ -69,3 +69,47 @@ def test_reset_clears_counters() -> None:
     es.reset_index_cache_stats()
 
     assert es.index_cache_stats() == {"hits": 0, "misses": 0, "evictions": 0}
+
+
+@pytest.mark.unit
+def test_cache_budget_adapts_entry_count_to_matrix_size() -> None:
+    """A fixed entry count under-provisions small models and over-provisions large ones.
+
+    On the 5,879-memory LoCoMo corpus one cached matrix is 8.6 MB at 384-dim but
+    57.4 MB at 2560-dim, so a flat 16-entry ceiling spans 138 MB to 919 MB. The
+    budget is expressed in bytes so the admissible entry count follows the real
+    footprint.
+    """
+    small = es.index_cache_capacity_for(bytes_per_entry=9 * 1024 * 1024)
+    large = es.index_cache_capacity_for(bytes_per_entry=57 * 1024 * 1024)
+
+    assert small > 16, "small matrices should get more slots than the old flat 16"
+    assert large >= 16, "large matrices must not lose capacity versus the old ceiling"
+    assert small > large
+
+
+@pytest.mark.unit
+def test_budget_preserves_the_previous_worst_case_footprint() -> None:
+    """Budget is derived from today's worst case (16 x 57.4 MB), not invented."""
+    assert es._INDEX_CACHE_MAX_BYTES >= 919 * 1024 * 1024
+
+
+@pytest.mark.unit
+def test_eviction_respects_the_byte_budget() -> None:
+    """Entries are evicted until the incoming matrix fits the budget."""
+    entry_bytes = es._INDEX_CACHE_MAX_BYTES // 4
+    rows = max(1, entry_bytes // (4 * 256))
+    for i in range(4):
+        key = f"big-{i}"
+        es._INDEX_CACHE[key] = (
+            np.zeros((rows, 256), dtype=np.float32),
+            [key],
+            np.ones(rows, dtype=np.float32),
+            None,
+        )
+        es._INDEX_CACHE_ORDER.append(key)
+
+    es._evict_index_cache_if_needed(incoming_bytes=entry_bytes)
+
+    assert es.index_cache_stats()["evictions"] >= 1
+    assert len(es._INDEX_CACHE) < 4

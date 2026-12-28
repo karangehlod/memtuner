@@ -118,7 +118,7 @@ class ParameterSweepService:
         )
 
         results = []
-        start_sweep = time.monotonic()
+        start_sweep = time.perf_counter()
 
         # Execute configs in parallel
         with ProcessPoolExecutor(max_workers=self.max_workers) as executor:
@@ -160,7 +160,7 @@ class ParameterSweepService:
                         )
                     )
 
-        elapsed_sweep = time.monotonic() - start_sweep
+        elapsed_sweep = time.perf_counter() - start_sweep
         self.logger.info(
             f"Parameter sweep complete: {len(results)} configs tested in {elapsed_sweep:.1f}s"
         )

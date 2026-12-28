@@ -84,3 +84,41 @@ def test_query_audit_warns_when_output_dir_is_not_git_ignored(tmp_path) -> None:
 def test_query_audit_location_warning_is_silent_outside_a_repo(tmp_path) -> None:
     """Outside a git checkout the runner cannot decide, so it must not cry wolf."""
     assert arena_runner._query_audit_location_warning(tmp_path) is None
+
+
+def test_explicit_judge_url_overrides_an_env_file_value(monkeypatch) -> None:
+    """`--judge-url` must beat a stale `.env` value — CLI wins over env files.
+
+    `_load_repo_env()` populates BENCHMARK_JUDGE_BASE_URL from `.env` before
+    argument handling, so `setdefault` made the flag a no-op: a run would report
+    "LLM judge: model @ <flag url>" while actually calling the `.env` endpoint.
+    """
+    monkeypatch.setenv("BENCHMARK_JUDGE_BASE_URL", "http://127.0.0.1:18180/v1")
+    monkeypatch.delenv("BENCHMARK_LLM_MODEL", raising=False)
+
+    arena_runner._configure_judge_environment(
+        "local-judge",
+        "http://127.0.0.1:18921/v1",
+    )
+
+    assert os.environ["BENCHMARK_JUDGE_BASE_URL"] == "http://127.0.0.1:18921/v1"
+
+
+def test_explicit_judge_url_also_redirects_an_unset_generator(monkeypatch) -> None:
+    monkeypatch.delenv("BENCHMARK_LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("BENCHMARK_LLM_MODEL", raising=False)
+
+    arena_runner._configure_judge_environment("j", "http://127.0.0.1:18921/v1")
+
+    assert os.environ["BENCHMARK_LLM_BASE_URL"] == "http://127.0.0.1:18921/v1"
+
+
+def test_separately_configured_generator_endpoint_is_preserved(monkeypatch) -> None:
+    """A deliberate split generator/judge deployment must keep working."""
+    monkeypatch.setenv("BENCHMARK_LLM_BASE_URL", "http://127.0.0.1:19999/v1")
+    monkeypatch.delenv("BENCHMARK_LLM_MODEL", raising=False)
+
+    arena_runner._configure_judge_environment("j", "http://127.0.0.1:18921/v1")
+
+    assert os.environ["BENCHMARK_LLM_BASE_URL"] == "http://127.0.0.1:19999/v1"
+    assert os.environ["BENCHMARK_JUDGE_BASE_URL"] == "http://127.0.0.1:18921/v1"

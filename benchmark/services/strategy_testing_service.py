@@ -131,9 +131,9 @@ class StrategyTestingService:
             )
 
             # Run benchmark and measure time
-            start = time.monotonic()
+            start = time.perf_counter()
             result = composed.runner.run(composed.scenarios)
-            elapsed = time.monotonic() - start
+            elapsed = time.perf_counter() - start
 
             # Extract metrics from first scenario
             if not result.scenario_results:

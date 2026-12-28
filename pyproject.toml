@@ -75,6 +75,7 @@ dev = [
 Homepage = "https://github.com/karangehlod/memtuner"
 Repository = "https://github.com/karangehlod/memtuner"
 Documentation = "https://github.com/karangehlod/memtuner/tree/main/docs"
+Changelog = "https://github.com/karangehlod/memtuner/blob/main/CHANGELOG.md"
 "Bug Tracker" = "https://github.com/karangehlod/memtuner/issues"
 
 [project.scripts]
@@ -89,6 +90,9 @@ include = ["benchmark*", "scripts"]
 
 [tool.setuptools.package-data]
 "*" = ["scripts/*.py", "configs/*.yaml", "configs/profiles/*.yaml"]
+# PEP 561: ship the marker so installers' type checkers use benchmark/'s
+# annotations, which are maintained under `mypy --strict`.
+benchmark = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
