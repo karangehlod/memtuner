@@ -180,7 +180,7 @@ class Mem0Store(MemoryWriter, MemoryReader):
         Over-fetches from the vendor because fact extraction can split one
         gold event into several hits; duplicates collapse to the best rank.
         """
-        start = time.monotonic()
+        start = time.perf_counter()
         vendor_user = self._vendor_user(query.context.user_id)
         # mem0ai v2+ API: entity scoping goes in `filters` (top-level user_id
         # is rejected by _reject_top_level_entity_params) and the result cap
@@ -224,7 +224,7 @@ class Mem0Store(MemoryWriter, MemoryReader):
 
         return ReadResponse(
             retrieved_memories=retrieved,
-            latency_ms=(time.monotonic() - start) * 1000.0,
+            latency_ms=(time.perf_counter() - start) * 1000.0,
             total_candidates=len(hits),
         )
 

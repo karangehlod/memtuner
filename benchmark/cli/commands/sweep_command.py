@@ -186,7 +186,7 @@ def sweep_benchmark(
             config = load_config_from_dict(config_dict)
             composer = BenchmarkComposer()
 
-            start = time.monotonic()
+            start = time.perf_counter()
             if dataset_override:
                 composed = composer.compose(
                     config=config,
@@ -202,7 +202,7 @@ def sweep_benchmark(
                     recall_k=k,
                 )
             result = composed.runner.run(composed.scenarios)
-            elapsed = time.monotonic() - start
+            elapsed = time.perf_counter() - start
 
             sr = result.scenario_results[0]
             entry: SweepResultRow = {

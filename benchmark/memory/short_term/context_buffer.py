@@ -62,7 +62,7 @@ class ContextBuffer(MemoryWriter, MemoryReader):
         Returns:
             ReadResponse with task-scoped results.
         """
-        start_time = time_module.monotonic()
+        start_time = time_module.perf_counter()
         task_memories = self._memories_by_task.get(query.context.task_id, [])
         user_id = query.context.user_id
         candidates = [event for event in task_memories if event.user_id == user_id]
@@ -93,7 +93,7 @@ class ContextBuffer(MemoryWriter, MemoryReader):
             for event, score in top_k
         ]
 
-        elapsed_ms = (time_module.monotonic() - start_time) * 1000.0
+        elapsed_ms = (time_module.perf_counter() - start_time) * 1000.0
 
         return ReadResponse(
             retrieved_memories=retrieved,

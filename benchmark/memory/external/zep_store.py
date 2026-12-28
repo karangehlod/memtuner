@@ -171,7 +171,7 @@ class ZepStore(MemoryWriter, MemoryReader):
 
     def read(self, query: ReadQuery) -> ReadResponse:
         """Zep's own benchmark recipe: edge facts, then entity summaries."""
-        start = time.monotonic()
+        start = time.perf_counter()
         vendor_user = self._vendor_user(query.context.user_id)
         limit = min(max(query.top_k, 1), _ZEP_SEARCH_LIMIT_MAX)
 
@@ -218,7 +218,7 @@ class ZepStore(MemoryWriter, MemoryReader):
 
         return ReadResponse(
             retrieved_memories=retrieved,
-            latency_ms=(time.monotonic() - start) * 1000.0,
+            latency_ms=(time.perf_counter() - start) * 1000.0,
             total_candidates=len(texts),
         )
 

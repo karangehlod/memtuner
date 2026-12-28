@@ -62,7 +62,7 @@ class Scratchpad(MemoryWriter, MemoryReader):
         Returns:
             ReadResponse with scored results.
         """
-        start_time = time_module.monotonic()
+        start_time = time_module.perf_counter()
         user_id = query.context.user_id
         candidates = [event for event in self._memories.values() if event.user_id == user_id]
 
@@ -95,7 +95,7 @@ class Scratchpad(MemoryWriter, MemoryReader):
             for event, score in top_k
         ]
 
-        elapsed_ms = (time_module.monotonic() - start_time) * 1000.0
+        elapsed_ms = (time_module.perf_counter() - start_time) * 1000.0
 
         return ReadResponse(
             retrieved_memories=retrieved,

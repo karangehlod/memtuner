@@ -96,7 +96,7 @@ class EpisodicBuffer(MemoryWriter, MemoryReader):
         Returns:
             ReadResponse with top-K results ordered by relevance score.
         """
-        start_time = time_module.monotonic()
+        start_time = time_module.perf_counter()
         user_id = query.context.user_id
         candidates = self._get_filtered_candidates(query, user_id)
         scored_memories = self._score_candidate_list(query.query, candidates)
@@ -116,7 +116,7 @@ class EpisodicBuffer(MemoryWriter, MemoryReader):
             for event, score in top_k
         ]
 
-        elapsed_ms = (time_module.monotonic() - start_time) * 1000.0
+        elapsed_ms = (time_module.perf_counter() - start_time) * 1000.0
 
         return ReadResponse(
             retrieved_memories=retrieved,

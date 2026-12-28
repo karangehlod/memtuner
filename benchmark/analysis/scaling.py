@@ -82,7 +82,7 @@ def run_scaling_test(
 
         # Fill with noise to reach target_count
         noise_count = max(0, target_count - len(gold_memories))
-        index_start = time.monotonic()
+        index_start = time.perf_counter()
 
         for i in range(noise_count):
             noise_event = MemoryEvent(
@@ -97,7 +97,7 @@ def run_scaling_test(
             )
             store.write_on_day(noise_event, i % 30)
 
-        index_time = (time.monotonic() - index_start) * 1000
+        index_time = (time.perf_counter() - index_start) * 1000
 
         # Run queries and measure
         recalls = []

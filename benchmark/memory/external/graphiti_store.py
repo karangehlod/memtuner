@@ -239,7 +239,7 @@ class GraphitiStore(MemoryWriter, MemoryReader):
 
     def read(self, query: ReadQuery) -> ReadResponse:
         """Graphiti hybrid search — returns edge facts as judge context."""
-        start = time.monotonic()
+        start = time.perf_counter()
         group_id = self._group(query.context.user_id)
         edges = self._run(
             self._client.search(
@@ -278,7 +278,7 @@ class GraphitiStore(MemoryWriter, MemoryReader):
 
         return ReadResponse(
             retrieved_memories=retrieved,
-            latency_ms=(time.monotonic() - start) * 1000.0,
+            latency_ms=(time.perf_counter() - start) * 1000.0,
             total_candidates=len(edges or []),
         )
 

@@ -597,7 +597,7 @@ def analyze_benchmark(
                     _append_progress(f"strategy_config_loaded:{strategy_name}")
                     composer = BenchmarkComposer()
                     _append_progress(f"strategy_composer_ready:{strategy_name}")
-                    start = time.monotonic()
+                    start = time.perf_counter()
                     composed = composer.compose(
                         config=config,
                         dataset_override=gold_dataset,
@@ -607,7 +607,7 @@ def analyze_benchmark(
                     _append_progress(f"strategy_composed:{strategy_name}")
                     result = composed.runner.run(_runner_scenarios(composed.scenarios))
                     _append_progress(f"strategy_run_done:{strategy_name}")
-                    elapsed = time.monotonic() - start
+                    elapsed = time.perf_counter() - start
                     if first_run_plan is None:
                         first_run_plan = composed.run_plan.to_dict()
                         first_config_snapshot = config.model_dump(mode="json")
@@ -673,14 +673,14 @@ def analyze_benchmark(
                     config_dict = _base_config("api_embeddings", {"api_embeddings": api_overrides})
                     config = load_config_from_dict(config_dict)
                     composer = BenchmarkComposer()
-                    start = time.monotonic()
+                    start = time.perf_counter()
                     composed = composer.compose(
                         config=config,
                         dataset_override=gold_dataset,
                         allow_strategy_fallback=True,
                     )
                     result = composed.runner.run(_runner_scenarios(composed.scenarios))
-                    elapsed = time.monotonic() - start
+                    elapsed = time.perf_counter() - start
                     sr = result.scenario_results[0]
                     entry = {
                         "model": model_id,
@@ -738,14 +738,14 @@ def analyze_benchmark(
                     )
                     config = load_config_from_dict(config_dict)
                     composer = BenchmarkComposer()
-                    start = time.monotonic()
+                    start = time.perf_counter()
                     composed = composer.compose(
                         config=config,
                         dataset_override=gold_dataset,
                         allow_strategy_fallback=True,
                     )
                     result = composed.runner.run(_runner_scenarios(composed.scenarios))
-                    elapsed = time.monotonic() - start
+                    elapsed = time.perf_counter() - start
                     sr = result.scenario_results[0]
                     entry = {
                         "model": model_id,
@@ -788,7 +788,7 @@ def analyze_benchmark(
                 config = load_config_from_dict(config_dict)
                 composer = BenchmarkComposer()
                 _append_progress("reranker_model_testing:compose_start")
-                start = time.monotonic()
+                start = time.perf_counter()
                 composed = composer.compose(
                     config=config,
                     dataset_override=gold_dataset,
@@ -797,7 +797,7 @@ def analyze_benchmark(
                 _append_progress("reranker_model_testing:runner_start")
                 result = composed.runner.run(_runner_scenarios(composed.scenarios))
                 _append_progress("reranker_model_testing:runner_done")
-                elapsed = time.monotonic() - start
+                elapsed = time.perf_counter() - start
                 sr = result.scenario_results[0]
                 reranker_model_results.append(
                     {

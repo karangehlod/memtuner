@@ -255,7 +255,7 @@ class BaseLongTermStore(MemoryWriter, MemoryReader):
         Returns:
             ReadResponse with decay-adjusted scored results.
         """
-        start_time = time_module.monotonic()
+        start_time = time_module.perf_counter()
         current_day = query.context.dataset_day
         user_id = query.context.user_id
 
@@ -413,7 +413,7 @@ class BaseLongTermStore(MemoryWriter, MemoryReader):
             for event, score, decay_factor in top_k
         ]
 
-        elapsed_ms = (time_module.monotonic() - start_time) * 1000.0
+        elapsed_ms = (time_module.perf_counter() - start_time) * 1000.0
 
         return ReadResponse(
             retrieved_memories=retrieved,
