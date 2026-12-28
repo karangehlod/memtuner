@@ -155,6 +155,36 @@ class TestJudgeScorePropagation:
         assert restored.archival_day_threshold == 123
         assert restored.tiered_working_days == 17
 
+    @pytest.mark.parametrize("raw_holdout", [None, ""])
+    def test_grid_csv_missing_or_blank_holdout_stays_unrecorded(self, raw_holdout) -> None:
+        from benchmark.workload.study_aggregator import StudyAggregator
+
+        row = StudyAggregator([_study_result()]).build_grid_table()[0]
+        if raw_holdout is None:
+            row.pop("test_holdout_fraction", None)
+        else:
+            row["test_holdout_fraction"] = raw_holdout
+
+        restored = StudyRunResult.from_csv_row(row)
+
+        assert restored.test_holdout_fraction is None
+        protocol = StudyAggregator([restored]).study_summary()["evaluation_protocol"]
+        assert protocol["test_holdout_fractions"] == []
+        assert "not recorded" in protocol["warning"]
+
+    def test_grid_csv_preserves_explicit_zero_holdout(self) -> None:
+        from benchmark.workload.study_aggregator import StudyAggregator
+
+        row = StudyAggregator([_study_result()]).build_grid_table()[0]
+        row["test_holdout_fraction"] = "0.0"
+
+        restored = StudyRunResult.from_csv_row(row)
+        protocol = StudyAggregator([restored]).study_summary()["evaluation_protocol"]
+
+        assert restored.test_holdout_fraction == 0.0
+        assert protocol["test_holdout_fractions"] == [0.0]
+        assert "exploratory only" in protocol["warning"]
+
     def test_grid_csv_renders_blank_for_disabled_judge(self) -> None:
         from benchmark.workload.study_aggregator import StudyAggregator
         rows = StudyAggregator([_study_result()]).build_grid_table()

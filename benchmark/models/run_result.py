@@ -54,6 +54,11 @@ class ScenarioMetrics(BaseModel):
         ge=0,
         description="Queries evaluated by the LLM judge",
     )
+    query_audit_records: list[dict[str, str | int | float | None]] = Field(
+        default_factory=list,
+        exclude=True,
+        description="Opt-in, local-only per-query audit records",
+    )
     memory_survival_rates: dict[int, float] = Field(
         default_factory=dict,
         description="Survival rate per simulated day",

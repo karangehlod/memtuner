@@ -91,6 +91,9 @@ Rules baked into this command:
   for a reported run. Add `--final-test-holdout-fraction 0.10` when selecting
   a deployable winner. For LongMemEval these fractions select disjoint stable
   user groups; each selected user contributes all of their history and queries.
+- **Merged-grid metadata:** if a legacy grid omits `test_holdout_fraction`,
+  reports show the holdout as not recorded; do not infer the run's fraction from
+  the current default or claim that out-of-sample evaluation is verified.
 - **Seeds:** 10 seeds × ≥3 memory types ⇒ N ≥ 30 per strategy, the minimum for
   publishable bootstrap CIs.
 - **Judge:** pinned in `configs/study_defaults.yaml` (`judge.model`), applied

@@ -33,6 +33,9 @@ class EndToEndResult:
     judge_score: float
     judge_method: str
     memories_used_count: int
+    audit_generated_answer: str | None = None
+    judge_raw_score: int | None = None
+    judge_raw_response: str | None = None
 
 
 class EndToEndEvaluator:
@@ -70,6 +73,7 @@ class EndToEndEvaluator:
         gold_answer: str,
         retrieved_memory_contents: list[str],
         retrieval_recall: float,
+        include_audit_evidence: bool = False,
     ) -> EndToEndResult:
         """Evaluate a single query end-to-end.
 
@@ -78,6 +82,8 @@ class EndToEndEvaluator:
             gold_answer: Expected answer from gold dataset.
             retrieved_memory_contents: Text contents of retrieved memories.
             retrieval_recall: Pre-computed retrieval recall for reference.
+            include_audit_evidence: Preserve the full answer and raw judge evidence
+                for an explicitly enabled local query audit.
 
         Returns:
             EndToEndResult with all evaluation data.
@@ -137,6 +143,17 @@ class EndToEndEvaluator:
             judge_score=judge_result.score,
             judge_method=judge_result.method,
             memories_used_count=len(retrieved_memory_contents),
+            audit_generated_answer=(
+                generated.answer
+                if include_audit_evidence and judge_result.method == "llm_judge"
+                else None
+            ),
+            judge_raw_score=(
+                judge_result.raw_score
+                if include_audit_evidence and judge_result.method == "llm_judge"
+                else None
+            ),
+            judge_raw_response=judge_result.raw_response if include_audit_evidence else None,
         )
 
     def is_llm_available(self) -> bool:

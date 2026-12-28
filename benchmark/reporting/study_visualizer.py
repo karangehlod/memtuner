@@ -245,8 +245,16 @@ class StudyVisualizer:
             if final_test_fraction:
                 protocol += f" | Final test: {final_test_fraction:.0%}"
         else:
-            holdouts = sorted({getattr(r, "test_holdout_fraction", 0.0) for r in self._results})
-            protocol = f"Holdout: {'/'.join(f'{fraction:.0%}' for fraction in holdouts) or 'not recorded'}"
+            holdouts = sorted(
+                {
+                    fraction
+                    for result in self._results
+                    if (fraction := getattr(result, "test_holdout_fraction", None)) is not None
+                }
+            )
+            protocol = (
+                f"Holdout: {'/'.join(f'{fraction:.0%}' for fraction in holdouts) or 'not recorded'}"
+            )
         leakage = self._run_metadata.get("leakage", {})
         leakage_text = leakage.get("status", "not checked")
         return f"{protocol} | Leakage: {leakage_text}"

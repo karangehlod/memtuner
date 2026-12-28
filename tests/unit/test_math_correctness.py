@@ -760,7 +760,32 @@ class TestBugFixRegressions:
         assert "Leakage:     clean" in text
         assert "Final test:  completed (holdout=20%)" in text
         assert "Recall@K=0.6000" in text
+        assert "STRATEGY RANKING (by avg Recall@K; composite shown)" in text
         assert "failed: StrategyResolutionError: missing model" in text
+
+    def test_study_report_marks_missing_holdout_not_recorded(self, tmp_path) -> None:
+        from benchmark.workload.study_aggregator import StudyReporter
+        from benchmark.workload.study_scheduler import StudyRunResult
+
+        result = StudyRunResult(
+            cell_id="legacy",
+            run_id="r1",
+            memory_type="episodic",
+            retrieval_strategy="bm25",
+            decay_policy="none",
+            lambda_value=0.0,
+            pruning_threshold=0.0,
+            workload_profile="medium_qpd",
+            seed=42,
+            test_holdout_fraction=None,
+            success=True,
+        )
+        paths = StudyReporter(tmp_path).write_all(
+            StudyAggregator([result]), run_id="legacy_grid", skip_plots=True
+        )
+
+        text = Path(paths["text_report"]).read_text(encoding="utf-8")
+        assert "Holdout:      not recorded" in text
 
     # Bug F: early_stop_patience must be accepted by _run_phase4_two_stage
     def test_phase4_two_stage_accepts_patience_param(self) -> None:

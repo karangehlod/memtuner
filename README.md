@@ -375,6 +375,12 @@ python scripts/arena_runner.py \
   --ollama-url http://localhost:11434/v1
 ```
 
+Add `--query-audit` to write opt-in per-query JSONL traces in the run output
+directory. Traces include the generated answer and raw judge response, but omit
+raw query text, gold answers, and retrieved context; keep them local and review
+them before sharing. See [docs/ARENA_METHODOLOGY.md](docs/ARENA_METHODOLOGY.md)
+for the protocol, trace fields, limitations, and outstanding publication gates.
+
 | System | What runs | Config (cited & pinned) | Scoring |
 |---|---|---|---|
 | `native` | MemTuner's own stores, **all enabled** (full system) | `configs/arena/baseline_rag.yaml` (frozen tuning winner) | gold-ID retrieval + judge |
@@ -410,6 +416,10 @@ API server was retired to an archive branch in favor of the TypeScript-first
 "Letta Code" — the adapter waits until there is a stable Python surface to
 verify against. Roadmap, protocol, and acceptance criteria:
 [docs/ARENA_PLAN.md](docs/ARENA_PLAN.md).
+
+MemoryAgentBench is a possible future complementary benchmark, not a current
+MemTuner result. Its adapter, task fit, constituent-data provenance, and
+licenses must be reviewed before inclusion.
 
 ---
 

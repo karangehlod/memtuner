@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+import sys
+
+import pytest
 
 import scripts.arena_runner as arena_runner
 
@@ -34,3 +37,13 @@ def test_arena_runner_preserves_separate_generator_model(monkeypatch) -> None:
     )
 
     assert os.environ["BENCHMARK_LLM_MODEL"] == "separate-generator"
+
+
+def test_arena_runner_exposes_opt_in_query_audit(capsys, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["arena_runner.py", "--help"])
+
+    with pytest.raises(SystemExit) as exit_info:
+        arena_runner.main()
+
+    assert exit_info.value.code == 0
+    assert "--query-audit" in capsys.readouterr().out

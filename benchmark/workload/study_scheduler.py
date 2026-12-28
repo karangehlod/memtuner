@@ -8,13 +8,14 @@ and reranker_model from the cell's to_summary_dict().
 from __future__ import annotations
 
 import csv
+import json
 import os
 import sys
 import threading
 import time
 import traceback
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,6 +26,19 @@ from benchmark.workload.scheduler import MatrixRunResult
 if TYPE_CHECKING:
     from benchmark.workload.study_matrix import StudyCell
 
+_QUERY_AUDIT_FIELDS = (
+    "scenario_name",
+    "query_index",
+    "task_id",
+    "dataset_day",
+    "retrieval_latency_ms",
+    "judge_method",
+    "judge_score",
+    "judge_raw_score",
+    "judge_raw_response",
+    "generated_answer",
+)
+
 
 def _run_study_cell_worker(
     cell_dict: Mapping[str, Any],
@@ -32,6 +46,7 @@ def _run_study_cell_worker(
     output_dir: str,
     evaluation_horizon: int,
     gold_dataset_cache: Mapping[str, Any] | None = None,
+    query_audit_enabled: bool = False,
 ) -> dict[str, Any]:
     """Worker function for study cells — runs inside a subprocess.
 
@@ -147,6 +162,7 @@ def _run_study_cell_worker(
             dataset_override=_dataset_override,
             allow_strategy_fallback=False,
             answer_evaluator=_answer_evaluator,
+            query_audit_enabled=query_audit_enabled,
         )
 
         result.resolved_retriever_class = composed.run_plan.effective_strategy
@@ -200,6 +216,16 @@ def _run_study_cell_worker(
         else:
             result.success = True
 
+        if result.success and query_audit_enabled:
+            audit_records = [
+                record
+                for scenario_result in bench_result.scenario_results
+                for record in scenario_result.query_audit_records
+            ]
+            if not audit_records:
+                raise RuntimeError("Query audit was enabled, but the run produced no audit records")
+            StudyScheduler._write_query_audit(Path(output_dir), run_id, cell.cell_id, audit_records)
+
     except Exception as e:
         result.success = False
         result.error_message = f"{type(e).__name__}: {e}\n{traceback.format_exc()[-500:]}"
@@ -249,7 +275,7 @@ class StudyRunResult(MatrixRunResult):
     archival_floor: float | None = 0.65   # Phase 4b sweep dimension
     archival_day_threshold: int = 90
     tiered_working_days: int = 7
-    test_holdout_fraction: float = 0.0
+    test_holdout_fraction: float | None = 0.0
     query_start_fraction: float = 0.0
     query_end_fraction: float = 1.0
     backend: str = "native"       # "native" or an external arena backend (mem0, …)
@@ -284,7 +310,7 @@ class StudyRunResult(MatrixRunResult):
     @staticmethod
     def from_csv_row(row: Mapping[str, str], source_run_id: str = "") -> StudyRunResult:
         """Reconstruct a StudyRunResult from a grid CSV row dict.
-        Uses empty string / 0.0 when fields are absent — never fabricates values.
+        Missing holdout metadata stays unrecorded; other replay dimensions use defaults.
         """
         base = MatrixRunResult.from_csv_row(row)
         if source_run_id:
@@ -318,8 +344,12 @@ class StudyRunResult(MatrixRunResult):
             if str(raw_tiered_working_days).strip() not in ("", "None", "none")
             else 7
         )
-        raw_holdout = row.get("test_holdout_fraction", "0.0")
-        test_holdout_fraction = float(raw_holdout) if raw_holdout != "" else 0.0
+        raw_holdout = row.get("test_holdout_fraction")
+        test_holdout_fraction = (
+            float(raw_holdout)
+            if raw_holdout is not None and raw_holdout.strip() not in ("", "None", "none")
+            else None
+        )
         raw_query_start = row.get("query_start_fraction", "0.0")
         query_start_fraction = float(raw_query_start) if raw_query_start != "" else 0.0
         raw_query_end = row.get("query_end_fraction", "1.0")
@@ -489,12 +519,33 @@ class StudyScheduler:
         _rid = run_id or uuid.uuid4().hex[:12]
         self.checkpointer = CellCheckpointer(self._output_dir, _rid)
 
+    @staticmethod
+    def _write_query_audit(
+        output_dir: Path,
+        run_id: str,
+        cell_id: str,
+        records: Sequence[Mapping[str, Any]],
+    ) -> Path:
+        """Write minimized query audit records to a local JSONL artifact."""
+        path = output_dir / f"query_audit_{run_id}.jsonl"
+        with path.open("w", encoding="utf-8") as audit_file:
+            for record in records:
+                row = {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "cell_id": cell_id,
+                    **{field: record.get(field) for field in _QUERY_AUDIT_FIELDS},
+                }
+                audit_file.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        return path
+
     def run(
         self,
         cells: list[StudyCell],
         gold_dataset_path: str,
         evaluation_horizon: int,
         progress_callback: Callable[[int, int, StudyRunResult], None] | None = None,
+        query_audit_enabled: bool = False,
     ) -> list[StudyRunResult]:
         # Use the built-in checkpointer unless the caller supplies its own callback.
         if progress_callback is None:
@@ -553,6 +604,7 @@ class StudyScheduler:
                 result_dict = _run_study_cell_worker(
                     cell_dict, gold_dataset_path, str(self._output_dir), evaluation_horizon,
                     gold_dataset_cache=_gold_cache,
+                    query_audit_enabled=query_audit_enabled,
                 )
                 if not self.normalization_meta.get("applied", False):
                     norm = result_dict.get("_timestamp_normalization", {})
@@ -590,6 +642,7 @@ class StudyScheduler:
                     str(self._output_dir),
                     evaluation_horizon,
                     _gold_cache,
+                    query_audit_enabled=query_audit_enabled,
                 ): cell_dict
                 for cell_dict in parallel_dicts
             }

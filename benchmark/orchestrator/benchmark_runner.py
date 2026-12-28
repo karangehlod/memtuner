@@ -49,6 +49,7 @@ class BenchmarkRunner:
         config: BenchmarkConfig,
         lifecycle_policies: dict[str, Any] | None = None,
         answer_evaluator: Any | None = None,
+        query_audit_enabled: bool = False,
     ) -> None:
         """Initialize the benchmark runner with all dependencies.
 
@@ -60,6 +61,7 @@ class BenchmarkRunner:
             cost_tracker: Cost tracking service.
             config: The benchmark configuration.
             lifecycle_policies: Optional per-module lifecycle policies.
+            query_audit_enabled: Preserve per-query evidence for an explicit local audit.
         """
         self._time_provider = time_provider
         self._gold_oracle = gold_oracle
@@ -76,6 +78,7 @@ class BenchmarkRunner:
             cost_tracker=cost_tracker,
             lifecycle_policies=lifecycle_policies,
             answer_evaluator=answer_evaluator,
+            query_audit_enabled=query_audit_enabled,
         )
 
     def run(self, scenarios: Sequence[BenchmarkScenario]) -> BenchmarkRunResult:

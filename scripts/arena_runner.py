@@ -152,6 +152,14 @@ def main() -> int:
                         help="Judge model override (default: pinned in study_defaults.yaml)")
     parser.add_argument("--allow-no-judge", action="store_true",
                         help="Run without a judge — retrieval-only numbers, NOT publishable")
+    parser.add_argument(
+        "--query-audit",
+        action="store_true",
+        help=(
+            "Write local per-query JSONL traces under the run output directory; "
+            "raw query, gold answer, and retrieved context are excluded"
+        ),
+    )
     parser.add_argument("--no-plots", action="store_true")
     args = parser.parse_args()
 
@@ -208,7 +216,18 @@ def main() -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         scheduler = StudyScheduler(max_workers=args.workers, output_dir=str(out_dir), run_id=run_id)
-        results = scheduler.run(cells, str(gold_path), evaluation_horizon=horizon)
+        results = scheduler.run(
+            cells,
+            str(gold_path),
+            evaluation_horizon=horizon,
+            query_audit_enabled=args.query_audit,
+        )
+        if args.query_audit:
+            audit_pattern = out_dir / "query_audit_*.jsonl"
+            print(
+                f"  Query audit JSONL: {audit_pattern} "
+                "(local-only; excludes raw query, gold answer, and retrieved context)"
+            )
 
         failed = [r for r in results if not r.success]
         if failed:
@@ -227,6 +246,8 @@ def main() -> int:
                 "systems": args.systems,
                 "seeds": args.seeds,
                 "judge_model": judge_model or "DISABLED",
+                "generator_model": os.environ.get("BENCHMARK_LLM_MODEL", "") or judge_model,
+                "query_audit_enabled": args.query_audit,
                 "test_holdout_fraction": args.test_holdout_fraction,
                 "evaluation_horizon": horizon,
             },

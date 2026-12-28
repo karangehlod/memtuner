@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,9 +12,156 @@ from benchmark.evaluation.base import EvaluationResult
 from benchmark.models.run_result import ScenarioMetrics
 from benchmark.orchestrator.benchmark_runner import BenchmarkRunner
 from benchmark.orchestrator.scenario_runner import ScenarioRunner
+from benchmark.workload.matrix import DecaySpec
 from benchmark.workload.scheduler import MatrixRunResult
 from benchmark.workload.study_aggregator import StudyAggregator
-from benchmark.workload.study_scheduler import StudyRunResult
+from benchmark.workload.study_matrix import StudyCell
+from benchmark.workload.study_scheduler import StudyRunResult, StudyScheduler
+
+
+@pytest.mark.unit
+def test_scenario_metrics_keeps_query_audit_out_of_metric_serialization() -> None:
+    audit_records = [{"query_index": 0, "day": 2, "retrieval_latency_ms": 1.25}]
+    metrics = ScenarioMetrics(
+        scenario_name="audit",
+        recall_at_k=0.0,
+        contamination_rate=0.0,
+        temporal_accuracy=0.0,
+        total_queries=1,
+        correct_recalls=0,
+        query_audit_records=audit_records,
+    )
+
+    assert metrics.query_audit_records == audit_records
+    assert "query_audit_records" not in metrics.model_dump()
+
+
+@pytest.mark.unit
+def test_query_audit_writer_persists_only_allowlisted_fields(tmp_path: Path) -> None:
+    writer = getattr(StudyScheduler, "_write_query_audit", None)
+    assert callable(writer)
+
+    path = writer(
+        tmp_path,
+        "run-1",
+        "cell-1",
+        [
+            {
+                "query_index": 0,
+                "task_id": "task-1",
+                "dataset_day": 3,
+                "retrieval_latency_ms": 4.5,
+                "judge_method": "llm_judge",
+                "judge_score": 0.8,
+                "judge_raw_score": 4,
+                "judge_raw_response": "4",
+                "generated_answer": "A generated response.",
+                "query": "private query text",
+                "gold_answer": "private expected answer",
+                "retrieved_context": "private memory context",
+            }
+        ],
+    )
+
+    row = json.loads(path.read_text(encoding="utf-8"))
+    assert row["run_id"] == "run-1"
+    assert row["cell_id"] == "cell-1"
+    assert row["task_id"] == "task-1"
+    assert row["generated_answer"] == "A generated response."
+    assert not {"query", "gold_answer", "retrieved_context"} & row.keys()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("async_queries", ["false", "true"])
+def test_study_scheduler_query_audit_is_opt_in_for_real_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    async_queries: str,
+) -> None:
+    from benchmark.gold.schema import (
+        GoldDataset,
+        GoldDayEvents,
+        GoldExpectedResult,
+        GoldMemoryEvent,
+        GoldQuery,
+    )
+
+    for variable in (
+        "BENCHMARK_JUDGE_MODEL",
+        "BENCHMARK_JUDGE_BASE_URL",
+        "BENCHMARK_LLM_BASE_URL",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("BENCHMARK_ASYNC_QUERIES", async_queries)
+
+    dataset = GoldDataset(
+        scenario="query-audit-e2e",
+        description="Synthetic one-query audit verification.",
+        events=[
+            GoldDayEvents(
+                day=0,
+                memory_events=[
+                    GoldMemoryEvent(
+                        id="event-1",
+                        user_id="user-1",
+                        type="episodic",
+                        content="The synthetic test fact is stored in this memory.",
+                        importance=0.8,
+                        task_id="task-1",
+                    )
+                ],
+            )
+        ],
+        queries=[
+            GoldQuery(
+                day=1,
+                query="What synthetic test fact was stored?",
+                task_id="task-1",
+                user_id="user-1",
+                expected=GoldExpectedResult(memory_ids=["event-1"]),
+                gold_answer="The synthetic test fact.",
+            )
+        ],
+    )
+    dataset_path = tmp_path / "synthetic_audit.json"
+    dataset_path.write_text(dataset.model_dump_json(), encoding="utf-8")
+    cell = StudyCell(
+        memory_type="episodic",
+        retrieval_strategy="bm25",
+        decay=DecaySpec(policy="none", lambda_value=0.0, pruning_threshold=0.15),
+        workload_profile="arena",
+        embedding_model="",
+        embedding_backend="none",
+        bm25_weight=1.0,
+        test_holdout_fraction=0.0,
+        study_phase="audit-test",
+    )
+
+    default_dir = tmp_path / "default"
+    default_results = StudyScheduler(max_workers=1, output_dir=str(default_dir)).run(
+        [cell], str(dataset_path), evaluation_horizon=2
+    )
+    assert default_results[0].success
+    assert not list(default_dir.glob("query_audit_*.jsonl"))
+
+    audited_dir = tmp_path / "audited"
+    audited_results = StudyScheduler(max_workers=1, output_dir=str(audited_dir)).run(
+        [cell],
+        str(dataset_path),
+        evaluation_horizon=2,
+        query_audit_enabled=True,
+    )
+    assert audited_results[0].success
+    audit_files = list(audited_dir.glob("query_audit_*.jsonl"))
+    assert len(audit_files) == 1
+    row = json.loads(audit_files[0].read_text(encoding="utf-8").splitlines()[0])
+    assert row["cell_id"] == cell.cell_id
+    assert row["scenario_name"] == "query-audit-e2e"
+    assert row["task_id"] == "task-1"
+    assert row["retrieval_latency_ms"] >= 0
+    assert "query" not in row
+    assert "gold_answer" not in row
+    assert "retrieved_context" not in row
 
 
 def _study_result(

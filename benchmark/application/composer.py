@@ -121,6 +121,7 @@ class BenchmarkComposer:
         allow_strategy_fallback: bool = False,
         answer_evaluator: Any | None = None,
         recall_k: int | None = None,
+        query_audit_enabled: bool = False,
     ) -> ComposedBenchmark:
         """Compose a complete benchmark from configuration.
 
@@ -131,6 +132,7 @@ class BenchmarkComposer:
             allow_strategy_fallback: If True, fall back to default scoring
                 on strategy failure. Default False (fail-fast).
             recall_k: Optional evaluation K override; otherwise uses the dataset criterion.
+            query_audit_enabled: Preserve per-query audit evidence for local JSONL output.
 
         Returns:
             A ComposedBenchmark with all dependencies wired.
@@ -238,6 +240,7 @@ class BenchmarkComposer:
             config=config,
             lifecycle_policies=lifecycle_policies,
             answer_evaluator=answer_evaluator,
+            query_audit_enabled=query_audit_enabled,
         )
 
         # 10. Build run plan for auditability

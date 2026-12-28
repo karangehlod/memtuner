@@ -66,6 +66,7 @@ class ScenarioRunner:
         cost_tracker: CostTracker,
         lifecycle_policies: dict[str, LifecyclePolicy] | None = None,
         answer_evaluator: Any | None = None,
+        query_audit_enabled: bool = False,
     ) -> None:
         """Initialize with all dependencies.
 
@@ -85,6 +86,7 @@ class ScenarioRunner:
         self._cost_tracker = cost_tracker
         self._lifecycle_policies = lifecycle_policies or {}
         self._answer_evaluator = answer_evaluator
+        self._query_audit_enabled = query_audit_enabled
         self._storage_cost = StorageCostCalculator()
         self._token_cost = TokenCostCalculator()
         self._reliability_evaluator = ReliabilityCurveEvaluator()
@@ -133,9 +135,11 @@ class ScenarioRunner:
             correct_recalls = 0
             all_query_latencies_ms: list[float] = []
             all_judge_scores: list[float] = []
+            all_query_audit_records: list[dict[str, str | int | float | None]] = []
             self._reliability_evaluator.reset()
             self._total_injected = 0
             self._memory_content_by_id.clear()
+            self._query_audit_index = 0
 
             for day in range(scenario.total_days()):
                 # Fast-skip days with no events AND no queries: avoid OTel span
@@ -154,6 +158,7 @@ class ScenarioRunner:
                 correct_recalls += day_results["correct_count"]
                 all_query_latencies_ms.extend(day_results.get("query_latencies_ms", []))
                 all_judge_scores.extend(day_results.get("judge_scores", []))
+                all_query_audit_records.extend(day_results.get("query_audit_records", []))
 
                 alive_count = self._count_alive_memories()
                 self._reliability_evaluator.record_day(
@@ -174,6 +179,7 @@ class ScenarioRunner:
                 survival_rates=reliability_result.survival_rates,
                 query_latencies_ms=all_query_latencies_ms,
                 judge_scores=all_judge_scores,
+                query_audit_records=all_query_audit_records,
             )
 
     def _run_day(
@@ -412,6 +418,7 @@ class ScenarioRunner:
         correct_count = 0
         query_latencies_ms: list[float] = []
         judge_scores: list[float] = []
+        query_audit_records: list[dict[str, str | int | float | None]] = []
 
         # Pre-encode all queries for the day in a single batched GPU call.
         # Populates the query_embedding_cache inside each strategy so that
@@ -445,6 +452,7 @@ class ScenarioRunner:
                 # Build once — reused by the judge path, the logging path, and the metric evaluators.
                 _retrieved_set = {m.memory_id for m in retrieved_memories}
 
+                judge_result = None
                 if self._answer_evaluator is not None and gold_query.gold_answer:
                     # Prefer the content the memory system itself returned
                     # (external systems rewrite memories — their IDs resolve
@@ -470,8 +478,16 @@ class ScenarioRunner:
                         gold_answer=gold_query.gold_answer,
                         retrieved_memory_contents=retrieved_contents,
                         retrieval_recall=retrieval_recall,
+                        include_audit_evidence=self._query_audit_enabled,
                     )
                     judge_scores.append(judge_result.judge_score)
+
+                if self._query_audit_enabled:
+                    query_audit_records.append(
+                        self._build_query_audit_record(
+                            scenario.name(), gold_query, day, latency_ms, judge_result
+                        )
+                    )
 
                 self._cost_tracker.record(self._storage_cost.compute_read_cost())
 
@@ -523,6 +539,7 @@ class ScenarioRunner:
             "correct_count": correct_count,
             "query_latencies_ms": query_latencies_ms,
             "judge_scores": judge_scores,
+            "query_audit_records": query_audit_records,
         }
 
     async def _execute_queries_async(
@@ -542,6 +559,7 @@ class ScenarioRunner:
         correct_count = 0
         query_latencies_ms: list[float] = []
         judge_scores: list[float] = []
+        query_audit_records: list[dict[str, str | int | float | None]] = []
 
         # Pre-encode all day's queries in one batched GPU call on the main thread
         # before dispatching concurrent tasks — avoids N concurrent single-encode calls.
@@ -605,6 +623,7 @@ class ScenarioRunner:
             expected_ids = gold_query.expected.memory_ids
             _retrieved_set = {memory.memory_id for memory in retrieved_memories}
 
+            judge_result = None
             if self._answer_evaluator is not None and gold_query.gold_answer:
                 retrieved_contents = [
                     self._memory_content_by_id[memory.memory_id]
@@ -621,8 +640,16 @@ class ScenarioRunner:
                     gold_answer=gold_query.gold_answer,
                     retrieved_memory_contents=retrieved_contents,
                     retrieval_recall=retrieval_recall,
+                    include_audit_evidence=self._query_audit_enabled,
                 )
                 judge_scores.append(judge_result.judge_score)
+
+            if self._query_audit_enabled:
+                query_audit_records.append(
+                    self._build_query_audit_record(
+                        scenario.name(), gold_query, day, latency_ms, judge_result
+                    )
+                )
 
             self._cost_tracker.record(self._storage_cost.compute_read_cost())
 
@@ -645,7 +672,41 @@ class ScenarioRunner:
             "correct_count": correct_count,
             "query_latencies_ms": query_latencies_ms,
             "judge_scores": judge_scores,
+            "query_audit_records": query_audit_records,
         }
+
+    def _build_query_audit_record(
+        self,
+        scenario_name: str,
+        gold_query: GoldQuery,
+        day: int,
+        latency_ms: float,
+        judge_result: Any | None,
+    ) -> dict[str, str | int | float | None]:
+        record: dict[str, str | int | float | None] = {
+            "scenario_name": scenario_name,
+            "query_index": self._query_audit_index,
+            "task_id": gold_query.task_id,
+            "dataset_day": day,
+            "retrieval_latency_ms": latency_ms,
+            "judge_method": None,
+            "judge_score": None,
+            "judge_raw_score": None,
+            "judge_raw_response": None,
+            "generated_answer": None,
+        }
+        self._query_audit_index += 1
+        if judge_result is not None:
+            record.update(
+                {
+                    "judge_method": judge_result.judge_method,
+                    "judge_score": judge_result.judge_score,
+                    "judge_raw_score": judge_result.judge_raw_score,
+                    "judge_raw_response": judge_result.judge_raw_response,
+                    "generated_answer": judge_result.audit_generated_answer,
+                }
+            )
+        return record
 
     def _prewarm_query_cache(self, query_texts: list[str]) -> None:
         """Batch-encode all unique query strings for a day in one GPU call.
@@ -870,6 +931,7 @@ class ScenarioRunner:
         survival_rates: dict[int, float] | None = None,
         query_latencies_ms: list[float] | None = None,
         judge_scores: list[float] | None = None,
+        query_audit_records: list[dict[str, str | int | float | None]] | None = None,
     ) -> ScenarioMetrics:
         """Build ScenarioMetrics from evaluation results.
 
@@ -945,6 +1007,7 @@ class ScenarioRunner:
             precision_at_1=avg(metrics_by_name.get("benchmark.precision_at_1", [])),
             llm_judge_score=avg(judge_scores or []) if judge_scores else None,
             llm_judge_queries=len(judge_scores or []),
+            query_audit_records=query_audit_records or [],
             memory_survival_rates=survival_rates or {},
             total_queries=total_queries,
             correct_recalls=correct_recalls,

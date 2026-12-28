@@ -35,6 +35,21 @@ def test_visualizer_discloses_partial_study_and_evaluation_context(tmp_path) -> 
 
 
 @pytest.mark.unit
+def test_visualizer_marks_missing_holdout_not_recorded(tmp_path) -> None:
+    result = SimpleNamespace(
+        success=True,
+        study_phase="phase1_baselines",
+        decay_policy="none",
+        lambda_value=0.0,
+        retrieval_strategy="bm25",
+        test_holdout_fraction=None,
+    )
+    visualizer = StudyVisualizer([result], tmp_path)
+
+    assert visualizer._evaluation_caption() == "Holdout: not recorded | Leakage: not checked"
+
+
+@pytest.mark.unit
 def test_ci_comparison_renders_constant_recall_without_negative_error_bars(tmp_path) -> None:
     from benchmark.reporting.study_visualizer import _require_matplotlib
 

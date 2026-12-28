@@ -48,6 +48,7 @@ class JudgeResult:
     expected_answer: str
     generated_answer: str
     method: str  # "llm_judge", "token_f1", "semantic"
+    raw_response: str | None = None
 
 
 class AnswerJudge:
@@ -101,6 +102,7 @@ class AnswerJudge:
             expected_answer=expected_answer,
             generated_answer=generated_answer,
             method="llm_judge",
+            raw_response=response,
         )
 
     @staticmethod
@@ -134,6 +136,7 @@ class AnswerJudge:
                 expected_answer=expected_answer,
                 generated_answer=generated_answer,
                 method="token_f1",
+                raw_response=None,
             )
 
         matched = expected_tokens & generated_tokens
@@ -152,6 +155,7 @@ class AnswerJudge:
             expected_answer=expected_answer,
             generated_answer=generated_answer,
             method="token_f1",
+            raw_response=None,
         )
 
     @staticmethod

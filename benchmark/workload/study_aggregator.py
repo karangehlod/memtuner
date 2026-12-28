@@ -889,15 +889,27 @@ class StudyAggregator(MatrixAggregator):
 
     def study_summary(self) -> dict[str, Any]:
         base = self.summary()
-        base["evaluation_protocol"] = {
-            "test_holdout_fractions": sorted({
-                getattr(result, "test_holdout_fraction", 0.0)
+        holdout_fractions = sorted(
+            {
+                fraction
                 for result in self._study_results
-            }),
-            "warning": (
+                if (fraction := getattr(result, "test_holdout_fraction", None)) is not None
+            }
+        )
+        if 0.0 in holdout_fractions:
+            holdout_warning = (
                 "A 0.0 holdout fraction is exploratory only and does not provide "
                 "an out-of-sample estimate."
-            ),
+            )
+        elif not holdout_fractions:
+            holdout_warning = (
+                "Holdout fraction was not recorded; out-of-sample evaluation cannot be verified."
+            )
+        else:
+            holdout_warning = ""
+        base["evaluation_protocol"] = {
+            "test_holdout_fractions": holdout_fractions,
+            "warning": holdout_warning,
         }
         base["recommendation_scope"] = (
             "Recommendations apply only to the evaluated datasets, workload profile, "
@@ -1150,7 +1162,7 @@ class StudyReporter:
                 f"  Composite:  {best_recall.composite_score():.4f}",
             ]
 
-        lines += ["", "STRATEGY RANKING (avg composite score)"]
+        lines += ["", "STRATEGY RANKING (by avg Recall@K; composite shown)"]
         for i, row in enumerate(agg.rank_by_retrieval_strategy(), 1):
             avg_r = row['avg_recall']
             avg_p = row.get('avg_precision', 0.0)
