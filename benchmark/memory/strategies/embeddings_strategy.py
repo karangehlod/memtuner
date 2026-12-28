@@ -123,12 +123,40 @@ _INDEX_CACHE_ORDER: deque[str] = deque()  # popleft() is O(1) vs list.pop(0) O(N
 _INDEX_CACHE_MAX = 16  # 16 × ~17MB bge-base matrices ≈ 272MB; well within 64GB RAM
 
 
+# Effectiveness counters. Entry count alone cannot distinguish "cache is full
+# and working" from "cache is thrashing", which matters because a miss costs a
+# full corpus re-encode. Reported per phase by study_runner.
+_INDEX_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "evictions": 0}
+
+
+def index_cache_stats() -> dict[str, int]:
+    """Return a copy of the index-cache hit/miss/eviction counters."""
+    return dict(_INDEX_CACHE_STATS)
+
+
+def reset_index_cache_stats() -> None:
+    """Zero the index-cache counters (per-run or per-test isolation)."""
+    for key in _INDEX_CACHE_STATS:
+        _INDEX_CACHE_STATS[key] = 0
+
+
+def record_index_cache_hit() -> None:
+    """Count a corpus whose encoded matrix was reused."""
+    _INDEX_CACHE_STATS["hits"] += 1
+
+
+def record_index_cache_miss() -> None:
+    """Count a corpus that had to be encoded from scratch."""
+    _INDEX_CACHE_STATS["misses"] += 1
+
+
 def _evict_index_cache_if_needed() -> None:
     import logging as _logging
     _log = _logging.getLogger(__name__)
     while len(_INDEX_CACHE) >= _INDEX_CACHE_MAX:
         evicted_key = _INDEX_CACHE_ORDER.popleft()
         _INDEX_CACHE.pop(evicted_key, None)
+        _INDEX_CACHE_STATS["evictions"] += 1
         _log.debug("[INDEX_CACHE] Evicted %r (%d → %d entries)", evicted_key, _INDEX_CACHE_MAX, len(_INDEX_CACHE))
 
 
@@ -369,6 +397,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
         _corpus_hash = hashlib.md5("|".join(sorted(ids)).encode()).hexdigest()[:16]
         _index_key = f"{self._model_name}:{self._backend}:{_corpus_hash}"
         if _index_key in _INDEX_CACHE:
+            record_index_cache_hit()
             import logging as _log
             _log.getLogger(__name__).debug(
                 "[INDEX_CACHE] Hit — skipping encode of %d memories (key=%r)", len(ids), _index_key
@@ -385,6 +414,7 @@ class EmbeddingsStrategy(RetrievalStrategy):
             _INDEX_CACHE_ORDER.append(_index_key)
             return
 
+        record_index_cache_miss()
         contents = [mem.content for mem in memories]
         batch_size = self._batch_size
         all_embeddings = None

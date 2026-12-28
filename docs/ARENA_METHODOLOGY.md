@@ -27,16 +27,41 @@ re-running any affected comparison.
 ## Optional per-query audit traces
 
 `scripts/arena_runner.py --query-audit` opts in to local JSONL traces, written
-under the run output directory as `query_audit_<cell-run-id>.jsonl`. The option
-is off by default. Each row contains a schema version, run/cell/scenario
+under the run output directory as `query_audit_<run-id>_<cell-id>.jsonl` — one
+file per study cell, because cells run concurrently in a shared thread pool. The
+option is off by default. Each row contains a schema version, run/cell/scenario
 identifiers, query index and task ID, dataset day, retrieval latency, judge
 method and scores, raw judge response, and the full generated answer when
-available. Raw query text, gold answers, and retrieved context are excluded.
+available.
 
-The answer and raw judge response are still content that may be sensitive or
-may echo input. Keep traces access-controlled and local, apply the dataset's
-handling rules, and do not publish the files without a separate review. The
-ordinary metric/report serialization excludes the trace records.
+### What the trace does and does not exclude
+
+No raw query, gold answer, or retrieved-context **field** is written: the writer
+applies an explicit field allowlist, so adding such a key to a record upstream
+cannot carry it into the file.
+
+That is a field-level guarantee, not a content-level one. Two retained fields
+are model-written text derived from exactly that material:
+
+- `generated_answer` is produced by a model instructed to answer using *only*
+  the retrieved memories, so it routinely paraphrases or quotes retrieved
+  context.
+- `judge_raw_response` is free text from a model whose prompt contains the
+  question and the gold answer. The judge prompt asks for a bare digit, but that
+  is a request rather than a constraint; a verbose or reasoning model can restate
+  either one.
+
+Both fields are retained only for the `llm_judge` path. In `token_f1` mode the
+"generated answer" is the joined retrieved-memory text itself, so no audit field
+is populated — a `token_f1` trace therefore carries structural and score fields
+only, and is of limited audit value.
+
+Treat trace files as dataset-derived artifacts: apply the dataset's handling
+rules, keep them access-controlled and local, keep the output directory
+git-ignored (the runner warns when it is not), and do not publish them without a
+separate review. Files are created owner-only (mode `0600` where the platform
+enforces it). The ordinary metric/report serialization excludes the trace
+records.
 
 ## Limitations and remaining publication evidence
 

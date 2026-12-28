@@ -38,7 +38,7 @@ class RetrievalRerankAdapter(RetrievalStrategy):
     def initialize(self, documents: list[dict[str, Any]]) -> None:
         """Initialize retrieval adapter."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             self.documents = {doc.get("id", ""): doc.get("content", "") for doc in documents}
@@ -68,7 +68,7 @@ class RetrievalRerankAdapter(RetrievalStrategy):
             except Exception:
                 self._fallback_vectorizer = None
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize retrieval + rerank: {e}")
@@ -76,14 +76,14 @@ class RetrievalRerankAdapter(RetrievalStrategy):
     def search(self, query: str, top_k: int = 10) -> list[dict[str, Any]]:
         """Search with retrieval + reranking."""
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Stage 1: Retrieve candidates
             retrieve_k = max(200, top_k * 10)  # Get many candidates
             candidates = self.retrieval_adapter.search(query, top_k=retrieve_k)
 
             if not candidates:
-                elapsed = time.time() - start
+                elapsed = time.perf_counter() - start
                 self.query_times.append(elapsed)
                 self.num_queries += 1
                 return []
@@ -91,7 +91,7 @@ class RetrievalRerankAdapter(RetrievalStrategy):
             # Stage 2: Rerank using neural similarity
             reranked = self._rerank_candidates(query, candidates, top_k)
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(reranked)
@@ -248,7 +248,7 @@ class RetrievalRerankAdapter(RetrievalStrategy):
                 strategy_name="retrieval_rerank",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

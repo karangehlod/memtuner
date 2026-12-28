@@ -42,7 +42,7 @@ class BM25LAdapter(RetrievalStrategy):
     def initialize(self, documents: list[dict[str, Any]]) -> None:
         """Initialize BM25L index."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             self.documents = {}
@@ -76,7 +76,7 @@ class BM25LAdapter(RetrievalStrategy):
             # Calculate IDF scores
             self._compute_idf_scores()
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize BM25L: {e}")
@@ -84,7 +84,7 @@ class BM25LAdapter(RetrievalStrategy):
     def search(self, query: str, top_k: int = 10) -> list[dict[str, Any]]:
         """Search using BM25L scoring."""
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Tokenize query
             query_tokens = self._tokenize(query)
@@ -110,7 +110,7 @@ class BM25LAdapter(RetrievalStrategy):
                     "content": self.documents.get(doc_id, ""),
                 })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)
@@ -216,7 +216,7 @@ class BM25LAdapter(RetrievalStrategy):
                 strategy_name="bm25l",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

@@ -8,6 +8,66 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] — will become 0.1.0 after cloud validation run
 
+### Fixed (2026-12-29)
+- **Per-query latency was quantized to ~15.6 ms on Windows.** Memory and
+  retrieval adapters measured durations with `time.time()`, whose resolution is
+  one system timer tick on Windows (measured: 0.015625 s). Every in-memory read
+  therefore recorded as 0.0 ms and the reported P50/P90/P99 collapsed onto
+  multiples of the tick — a verified run reported `p50:16.0ms p90:31.0ms
+  p99:32.0ms` for its winning cell, and `p50=0.0ms` for every semantic cell.
+  All 103 duration sites now use `time.perf_counter()`;
+  `time.time()` remains only for wall-clock timestamps stored on a memory.
+  **Latency figures measured on Windows before this fix are not comparable with
+  figures measured after it.** Recall/precision/MRR/NDCG are unaffected.
+- **`memtuner doctor` crashed whenever stdout was redirected on Windows.** The
+  report's box-drawing characters cannot be encoded in cp1252, so the documented
+  first step of the workflow failed with `UnicodeEncodeError` into any log file
+  or CI step (it worked only in an interactive console). Entry points now call
+  `benchmark.common.stdio.ensure_utf8_stdio()`; `arena_runner.py` gained the
+  same guard, and `study_runner.py`'s ad-hoc version was replaced by it.
+- **Doctor's run-time estimates were understated by more than 10×.** Phases 3–5
+  were modelled as flat constants despite being cell-count-driven sweeps, and
+  the model count was read from `study_matrix.EMBEDDING_MODELS_LOCAL`, a
+  deliberately empty backward-compat stub that always collapsed it to one model.
+  `--mode full` advertised "~5 min" against a measured 80 min. Estimates are now
+  cell-count aware and read the real model list from `configs/study_defaults.yaml`
+  (new `estimate_run_times()` / `configured_embedding_models()`), and are
+  calibrated against a 90-cell LoCoMo run: predicted 80.4 min vs 80.2 measured.
+- **Partial holdout metadata was reported as complete.** When only some cells
+  recorded a `test_holdout_fraction`, the report header, plot captions, and
+  `study_summary()` showed the recorded value alone — exactly the inference the
+  runbook warns against for merged legacy grids. They now disclose
+  `<fraction> (+ unrecorded for some cells)` and a
+  `results_missing_test_holdout_fraction` count.
+- **Query-audit traces lost records across study cells.** `_write_query_audit()`
+  keyed its filename on `run_id` only and opened it with mode `"w"`, so each
+  cell truncated the previous one; because BM25 cells share a
+  `ThreadPoolExecutor`, concurrent cells could also interleave partial lines.
+  Artifacts are now per `(run, cell)` and created owner-only (`0600`).
+
+### Added (2026-12-29)
+- Index-cache effectiveness counters (`index_cache_stats()`), reported per phase
+  as `embed-cache=N/MAX (hits=… misses=… evictions=…)`. Entry count alone could
+  not distinguish a full, working cache from a thrashing one.
+- `CLAUDE.md` — repository guide for coding agents, including the invariants
+  that are easiest to get wrong (two evaluator families, the duration-clock
+  rule, protocol comparability, dataset licensing).
+- `docs/README.md` — documentation index; five previously unreachable docs are
+  now linked.
+- CI runs a `windows-latest` leg and smoke-tests the real CLI entry points with
+  stdout redirected — the combination that would have caught the crash above.
+
+### Documentation (2026-12-29)
+- The README's historical Phase 1–5 tables are now stamped as predating the
+  current protocol, with the measured divergence stated (BM25 episodic
+  Recall@10 0.270 today vs 53.1% published).
+- `METRIC_DEFINITIONS.md` documents `contamination_rate` and `temporal_accuracy`
+  (previously absent from the single source of truth), corrects the Recall@K and
+  Precision@K implementation pointers — they named `ranking.py` classes that the
+  composer does not wire — and absorbs the K-propagation section.
+- `docs/metrics.md` is superseded by `METRIC_DEFINITIONS.md` and reduced to a
+  pointer.
+
 ### Changed
 - **License: MIT → Apache 2.0** with a NOTICE file carrying dataset
   attributions. Datasets are never redistributed; each remains under its

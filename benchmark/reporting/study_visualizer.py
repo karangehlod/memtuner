@@ -252,9 +252,16 @@ class StudyVisualizer:
                     if (fraction := getattr(result, "test_holdout_fraction", None)) is not None
                 }
             )
-            protocol = (
-                f"Holdout: {'/'.join(f'{fraction:.0%}' for fraction in holdouts) or 'not recorded'}"
+            recorded = "/".join(f"{fraction:.0%}" for fraction in holdouts)
+            # A merged legacy grid may record a fraction for only some cells; the
+            # caption must not present the recorded value as the whole run's protocol.
+            has_unrecorded = any(
+                getattr(result, "test_holdout_fraction", None) is None for result in self._results
             )
+            if recorded and has_unrecorded:
+                protocol = f"Holdout: {recorded} (+ unrecorded for some cells)"
+            else:
+                protocol = f"Holdout: {recorded or 'not recorded'}"
         leakage = self._run_metadata.get("leakage", {})
         leakage_text = leakage.get("status", "not checked")
         return f"{protocol} | Leakage: {leakage_text}"

@@ -486,3 +486,59 @@ class TestErrorHandling:
 
         assert metrics.recall_at_10 >= 0.0
         assert metrics.num_memories == 0
+
+
+class TestLatencyMeasurementResolution:
+    """Per-query latency must not be quantized away by a coarse wall clock.
+
+    `time.time()` has a ~15.6 ms resolution on Windows, so any in-memory read
+    completes inside a single tick and is recorded as exactly 0.0 ms. The
+    reported P50/P90/P99 latencies then collapse onto multiples of the tick.
+    Durations must come from a high-resolution monotonic clock instead.
+    """
+
+    ADAPTERS = [
+        ContextBufferAdapter,
+        EntityStoreAdapter,
+        EpisodicBufferAdapter,
+        EpisodicStoreAdapter,
+        PreferenceStoreAdapter,
+        ScratchpadAdapter,
+        SemanticStoreAdapter,
+    ]
+
+    @pytest.mark.parametrize("adapter_class", ADAPTERS, ids=lambda c: c.__name__)
+    def test_fast_read_records_nonzero_latency(
+        self, adapter_class, sample_memory, sample_query
+    ) -> None:
+        adapter = adapter_class()
+        adapter.initialize({"dataset_name": "latency-resolution"})
+        adapter.write_memory(sample_memory)
+        adapter.query_memories(sample_query, top_k=5)
+
+        metrics = adapter.get_metrics()
+
+        assert metrics.query_latency_ms > 0.0, (
+            f"{adapter_class.__name__} reported 0.0 ms for an in-memory read — "
+            "the duration clock is too coarse to measure it"
+        )
+        assert metrics.write_latency_ms > 0.0, (
+            f"{adapter_class.__name__} reported 0.0 ms for an in-memory write"
+        )
+
+    @pytest.mark.parametrize("adapter_class", ADAPTERS, ids=lambda c: c.__name__)
+    def test_repeated_reads_are_not_tick_quantized(
+        self, adapter_class, sample_memory, sample_query
+    ) -> None:
+        """Distinct fast reads must not all land on one coarse clock tick."""
+        adapter = adapter_class()
+        adapter.initialize({"dataset_name": "latency-resolution"})
+        adapter.write_memory(sample_memory)
+        for _ in range(40):
+            adapter.query_memories(sample_query, top_k=5)
+
+        # A 15.6 ms tick clock yields only {0.0} here; a real clock yields spread.
+        assert len({round(t, 9) for t in adapter.query_times}) > 1, (
+            f"{adapter_class.__name__} produced a single quantized latency value "
+            "across 40 reads"
+        )

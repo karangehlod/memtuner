@@ -376,10 +376,13 @@ python scripts/arena_runner.py \
 ```
 
 Add `--query-audit` to write opt-in per-query JSONL traces in the run output
-directory. Traces include the generated answer and raw judge response, but omit
-raw query text, gold answers, and retrieved context; keep them local and review
-them before sharing. See [docs/ARENA_METHODOLOGY.md](docs/ARENA_METHODOLOGY.md)
-for the protocol, trace fields, limitations, and outstanding publication gates.
+directory — one file per study cell. No raw query, gold answer, or
+retrieved-context *field* is recorded, but the generated answer and raw judge
+response are model-written text that **may quote any of them**, so treat the
+traces as dataset-derived: keep them local, keep the output directory
+git-ignored, and review before sharing. See
+[docs/ARENA_METHODOLOGY.md](docs/ARENA_METHODOLOGY.md) for the protocol, trace
+fields, limitations, and outstanding publication gates.
 
 | System | What runs | Config (cited & pinned) | Scoring |
 |---|---|---|---|
@@ -896,6 +899,25 @@ traceable raw per-query judge outputs. The local run reports are under
 
 > Measured on Apple Silicon MPS. Phase 5 CrossEncoder cells require CUDA and were skipped on this machine.
 
+> [!IMPORTANT]
+> **These tables predate the current evaluation protocol and do not reproduce
+> with today's default command.** They score **all 1,977 queries with no
+> holdout**, under the pre-leakage-fix protocol and a pinned 50-day window.
+>
+> The current default (`--mode full` on `locomo10.json`) instead scores
+> **1,229 validation queries** after a 20% holdout, follows the dataset's
+> natural 722-day span, and reports the query/corpus overlap the leakage
+> checker now detects (28.6% on this dataset). A verification run on
+> 2026-12-28 measured **BM25 episodic Recall@10 = 0.270** where the Phase 1
+> table below reports 53.1%, and **all-MiniLM-L6-v2 = 0.302** against 57.7%.
+>
+> As the [`--workload` note](#run-options) warns, different evaluation
+> windows and query subsets are **not comparable**. Treat the numbers below as
+> a historical record of relative phase-over-phase movement, not as the output
+> you should expect from a fresh run. The dated
+> [Stage B](#stage-b--local-native-stack-validation-2026-12-19) results are the
+> current-protocol reference point.
+
 #### Phase 1 — Baselines
 
 | Strategy | Recall@10 | MRR | Notes |
@@ -1340,7 +1362,11 @@ Phase 2 dominates on MPS because encoding 5,879 memories with bge-m3 (1.1GB) tak
 
 ## Documentation
 
-Deeper reference material lives in [docs/](docs/):
+Deeper reference material lives in [docs/](docs/) — see
+**[docs/README.md](docs/README.md)** for the full index, including the
+configuration, dataset-profiler, arena, and hardware-checklist guides not
+listed below. Agents working in this repo should start with
+[CLAUDE.md](CLAUDE.md).
 
 | Document | Contents |
 |---|---|

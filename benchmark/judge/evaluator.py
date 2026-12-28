@@ -153,7 +153,11 @@ class EndToEndEvaluator:
                 if include_audit_evidence and judge_result.method == "llm_judge"
                 else None
             ),
-            judge_raw_response=judge_result.raw_response if include_audit_evidence else None,
+            judge_raw_response=(
+                judge_result.raw_response
+                if include_audit_evidence and judge_result.method == "llm_judge"
+                else None
+            ),
         )
 
     def is_llm_available(self) -> bool:

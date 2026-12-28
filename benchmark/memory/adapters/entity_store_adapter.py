@@ -43,7 +43,7 @@ class EntityStoreAdapter(MemoryAdapter):
         self.num_writes = 0
         self.num_queries = 0
         self.num_failures = 0
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
 
     def write_memory(self, memory: dict[str, Any]) -> None:
         """Write entity to store.
@@ -51,7 +51,7 @@ class EntityStoreAdapter(MemoryAdapter):
         Stores entity with attributes and relationships.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             memory_id = memory.get("id", "")
             content = memory.get("content", "")
@@ -80,7 +80,7 @@ class EntityStoreAdapter(MemoryAdapter):
                 if related_id != memory_id:
                     self.relationships[memory_id].append((related_id, "mentioned"))
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.write_times.append(elapsed)
             self.num_writes += 1
 
@@ -98,7 +98,7 @@ class EntityStoreAdapter(MemoryAdapter):
         Retrieves entities ranked by attribute match and relationship relevance.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Extract query attributes
             query_attrs = self._extract_attributes(query)
@@ -141,7 +141,7 @@ class EntityStoreAdapter(MemoryAdapter):
                 for entity_id, (score, name) in sorted_results
             ]
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self._per_query_results.append(results)
@@ -155,7 +155,7 @@ class EntityStoreAdapter(MemoryAdapter):
     def get_metrics(self) -> MemoryMetrics:
         """Compute performance metrics for entity store."""
         try:
-            elapsed_seconds = time.time() - self.start_time
+            elapsed_seconds = time.perf_counter() - self.start_time
 
             # Per-query MRR, Recall@K, Precision@K — computed correctly: one
             # reciprocal rank per query at the rank of the first relevant result

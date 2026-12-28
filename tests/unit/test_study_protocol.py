@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,6 +71,109 @@ def test_query_audit_writer_persists_only_allowlisted_fields(tmp_path: Path) -> 
     assert row["task_id"] == "task-1"
     assert row["generated_answer"] == "A generated response."
     assert not {"query", "gold_answer", "retrieved_context"} & row.keys()
+
+
+def _read_audit_rows(directory: Path) -> list[dict[str, object]]:
+    """Collect every audit row written under a run output directory."""
+    rows: list[dict[str, object]] = []
+    for path in sorted(directory.glob("query_audit_*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                rows.append(json.loads(line))
+    return rows
+
+
+@pytest.mark.unit
+def test_query_audit_keeps_records_from_every_cell_in_a_run(tmp_path: Path) -> None:
+    """Each cell's audit evidence must survive — one cell must not clobber another."""
+    for cell_id in ("cell-aaa", "cell-bbb", "cell-ccc"):
+        StudyScheduler._write_query_audit(
+            tmp_path,
+            "shared-run",
+            cell_id,
+            [{"query_index": 0, "task_id": f"task-{cell_id}"}],
+        )
+
+    rows = _read_audit_rows(tmp_path)
+
+    assert {str(row["cell_id"]) for row in rows} == {"cell-aaa", "cell-bbb", "cell-ccc"}
+    assert len(rows) == 3
+
+
+@pytest.mark.unit
+def test_query_audit_survives_concurrent_cell_writes(tmp_path: Path) -> None:
+    """Study cells run in a shared ThreadPoolExecutor, so writes overlap in-process."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    records_per_cell = 25
+    cell_ids = [f"cell-{index:03d}" for index in range(8)]
+
+    def write_cell(cell_id: str) -> None:
+        StudyScheduler._write_query_audit(
+            tmp_path,
+            "shared-run",
+            cell_id,
+            [
+                {"query_index": index, "task_id": f"task-{index}"}
+                for index in range(records_per_cell)
+            ],
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(executor.map(write_cell, cell_ids))
+
+    rows = _read_audit_rows(tmp_path)
+
+    assert len(rows) == len(cell_ids) * records_per_cell
+    assert {str(row["cell_id"]) for row in rows} == set(cell_ids)
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file mode bits only")
+def test_query_audit_artifact_is_not_world_readable(tmp_path: Path) -> None:
+    """Traces carry model text that may quote dataset content — keep them owner-only."""
+    path = StudyScheduler._write_query_audit(
+        tmp_path,
+        "run-1",
+        "cell-1",
+        [{"query_index": 0, "task_id": "task-1"}],
+    )
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.unit
+def test_study_summary_warns_when_only_some_cells_recorded_a_holdout() -> None:
+    """Merging a legacy grid must not silently report the recorded fraction alone."""
+    recorded = _study_result("recorded", "hybrid", 42, 0.6)
+    recorded.test_holdout_fraction = 0.2
+    unrecorded = _study_result("unrecorded", "hybrid", 43, 0.6)
+    unrecorded.test_holdout_fraction = None
+
+    protocol = StudyAggregator([recorded, unrecorded]).study_summary()["evaluation_protocol"]
+
+    assert protocol["test_holdout_fractions"] == [0.2]
+    assert protocol["results_missing_test_holdout_fraction"] == 1
+    assert "not recorded for 1 of 2 results" in protocol["warning"]
+
+
+@pytest.mark.unit
+def test_text_report_discloses_partial_holdout_metadata() -> None:
+    """The report header must not present a recorded fraction as the whole protocol."""
+    from benchmark.workload.study_aggregator import StudyReporter
+
+    recorded = _study_result("recorded", "hybrid", 42, 0.6)
+    recorded.test_holdout_fraction = 0.2
+    unrecorded = _study_result("unrecorded", "hybrid", 43, 0.6)
+    unrecorded.test_holdout_fraction = None
+
+    lines = StudyReporter(Path("."))._format_report(
+        StudyAggregator([recorded, unrecorded]), "run-1"
+    )
+    holdout_line = next(line for line in lines if line.startswith("Holdout:"))
+
+    assert "20%" in holdout_line
+    assert "unrecorded" in holdout_line
 
 
 @pytest.mark.integration

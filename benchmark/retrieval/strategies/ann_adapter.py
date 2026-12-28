@@ -37,7 +37,7 @@ class ANNAdapter(RetrievalStrategy):
         """Initialize ANN index."""
         try:
             start = time.perf_counter()
-            self.start_time = time.time()
+            self.start_time = time.perf_counter()
 
             # Try FAISS
             try:
@@ -187,7 +187,7 @@ class ANNAdapter(RetrievalStrategy):
                 strategy_name="ann",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

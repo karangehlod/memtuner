@@ -8,10 +8,19 @@ on:
 
 jobs:
   lint-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
+        # Windows is a documented first-class target (the published results were
+        # produced on it), but its default code page is cp1252 rather than UTF-8,
+        # so Unicode console output fails there and nowhere else. One leg is
+        # enough to catch that class of bug without tripling the matrix.
+        include:
+          - os: windows-latest
+            python-version: "3.12"
 
     steps:
       - uses: actions/checkout@v7
@@ -34,3 +43,36 @@ jobs:
 
       - name: Unit + contract tests
         run: python -m pytest tests/ -m "unit or contract" -q --tb=short
+
+      # Exercises the real CLI entry points, which unit tests do not reach.
+      # Output is redirected on purpose: a non-UTF-8 stdout is what broke
+      # `memtuner doctor` on Windows, and that only reproduces when stdout is a
+      # file or pipe rather than a console.
+      - name: CLI smoke — doctor (redirected stdout)
+        shell: bash
+        run: |
+          memtuner doctor > doctor.log 2>&1
+          tail -20 doctor.log
+
+      - name: CLI smoke — quick study on a committed fixture
+        shell: bash
+        run: |
+          memtuner study \
+            --gold-dataset tests/fixtures/sample_gold_dataset.json \
+            --mode quick \
+            --workers 2 \
+            --allow-small-sample \
+            --no-plots \
+            --output-dir data/output/ci-smoke > study.log 2>&1
+          tail -30 study.log
+          grep -q "Phase 1 done: 9/9 success" study.log
+
+      - name: Upload CLI smoke logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-smoke-logs-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: |
+            doctor.log
+            study.log
+          if-no-files-found: ignore

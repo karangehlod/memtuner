@@ -270,3 +270,33 @@ class TestRetrievalRegistry:
         assert "bm25" in strategies
         assert "tfidf" in strategies
         assert "boolean" in strategies
+
+
+class TestSparseLatencyMeasurementResolution:
+    """Index build and query latency must use a high-resolution monotonic clock.
+
+    `time.time()` resolves to ~15.6 ms on Windows, so building or querying a
+    small index lands inside one tick and is reported as 0.0 — making
+    `index_build_time_sec` and the query-latency percentiles unusable.
+    """
+
+    @pytest.mark.parametrize(
+        "adapter_class", [BM25Adapter, BooleanAdapter, TFIDFAdapter],
+        ids=lambda c: c.__name__,
+    )
+    def test_build_and_query_latency_are_measurable(
+        self, adapter_class, sample_documents, queries
+    ) -> None:
+        adapter = adapter_class()
+        adapter.initialize(sample_documents)
+        for query in queries:
+            adapter.search(query, top_k=3)
+
+        metrics = adapter.get_metrics()
+
+        assert adapter.build_time > 0.0, (
+            f"{adapter_class.__name__} reported a 0.0 s index build — clock too coarse"
+        )
+        assert metrics.query_latency_ms > 0.0, (
+            f"{adapter_class.__name__} reported 0.0 ms query latency — clock too coarse"
+        )

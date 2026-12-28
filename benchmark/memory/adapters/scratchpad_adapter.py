@@ -42,7 +42,7 @@ class ScratchpadAdapter(MemoryAdapter):
         self.num_writes = 0
         self.num_queries = 0
         self.num_failures = 0
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
 
     def write_memory(self, memory: dict[str, Any]) -> None:
         """Write to scratchpad (ultra-fast, volatile).
@@ -125,7 +125,7 @@ class ScratchpadAdapter(MemoryAdapter):
     def get_metrics(self) -> MemoryMetrics:
         """Compute performance metrics for scratchpad."""
         try:
-            elapsed_seconds = time.time() - self.start_time
+            elapsed_seconds = time.perf_counter() - self.start_time
 
             # Per-query MRR, Recall@K, Precision@K — computed correctly: one
             # reciprocal rank per query at the rank of the first relevant result

@@ -40,7 +40,7 @@ class BooleanAdapter(RetrievalStrategy):
             RuntimeError: If initialization fails.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             # Store documents and build inverted index
@@ -61,7 +61,7 @@ class BooleanAdapter(RetrievalStrategy):
                         self.inverted_index[token] = set()
                     self.inverted_index[token].add(doc_id)
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize Boolean search: {e}")
@@ -84,7 +84,7 @@ class BooleanAdapter(RetrievalStrategy):
             RuntimeError: If search fails.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             results = []
 
@@ -92,7 +92,7 @@ class BooleanAdapter(RetrievalStrategy):
             query_terms = query.lower().split()
 
             if not query_terms:
-                elapsed = time.time() - start
+                elapsed = time.perf_counter() - start
                 self.query_times.append(elapsed)
                 self.num_queries += 1
                 return []
@@ -114,7 +114,7 @@ class BooleanAdapter(RetrievalStrategy):
                     break
 
             if not matching_docs:
-                elapsed = time.time() - start
+                elapsed = time.perf_counter() - start
                 self.query_times.append(elapsed)
                 self.num_queries += 1
                 return []
@@ -128,7 +128,7 @@ class BooleanAdapter(RetrievalStrategy):
                     "content": self.documents.get(doc_id, ""),
                 })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)
@@ -184,7 +184,7 @@ class BooleanAdapter(RetrievalStrategy):
                 strategy_name="boolean",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

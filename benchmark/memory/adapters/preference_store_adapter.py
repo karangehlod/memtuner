@@ -44,7 +44,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
         self.num_writes = 0
         self.num_queries = 0
         self.num_failures = 0
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
 
     def write_memory(self, memory: dict[str, Any]) -> None:
         """Write user preference to store.
@@ -52,7 +52,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
         Stores preference signals and updates preference profile.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             memory_id = memory.get("id", "")
             user_id = memory.get("user_id", "unknown_user")
@@ -82,7 +82,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
                 "importance": importance,
             })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.write_times.append(elapsed)
             self.num_writes += 1
 
@@ -100,7 +100,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
         Predicts what the user would prefer based on past preferences.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Try to find a user with preferences
             user_id = None
@@ -114,7 +114,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
 
             if not user_prefs:
                 # No preferences learned yet, return default
-                elapsed = time.time() - start
+                elapsed = time.perf_counter() - start
                 self.query_times.append(elapsed)
                 self.num_queries += 1
                 return []
@@ -149,7 +149,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
                 for dim, (score, _) in sorted_scores
             ]
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.predictions.extend(results)
@@ -164,7 +164,7 @@ class PreferenceStoreAdapter(MemoryAdapter):
     def get_metrics(self) -> MemoryMetrics:
         """Compute performance metrics for preference store."""
         try:
-            elapsed_seconds = time.time() - self.start_time
+            elapsed_seconds = time.perf_counter() - self.start_time
 
             # Per-query MRR, Recall@K, Precision@K — computed correctly: one
             # reciprocal rank per query at the rank of the first relevant result

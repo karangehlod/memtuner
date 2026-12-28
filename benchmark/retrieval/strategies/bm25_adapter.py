@@ -59,7 +59,7 @@ class BM25Adapter(RetrievalStrategy):
         """
         try:
             start = time.perf_counter()
-            self.start_time = time.time()
+            self.start_time = time.perf_counter()
 
             # Try to import rank_bm25, fallback to simple implementation
             bm25_factory: _BM25OkapiFactory | None = None
@@ -218,7 +218,7 @@ class BM25Adapter(RetrievalStrategy):
                 strategy_name="bm25",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

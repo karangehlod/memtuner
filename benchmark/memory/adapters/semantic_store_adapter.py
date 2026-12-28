@@ -42,7 +42,7 @@ class SemanticStoreAdapter(MemoryAdapter):
         self.num_writes = 0
         self.num_queries = 0
         self.num_failures = 0
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
 
     def write_memory(self, memory: dict[str, Any]) -> None:
         """Write memory to semantic store.
@@ -50,7 +50,7 @@ class SemanticStoreAdapter(MemoryAdapter):
         Stores fact organized by topic and concepts.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             memory_id = memory.get("id", "")
             content = memory.get("content", "")
@@ -76,7 +76,7 @@ class SemanticStoreAdapter(MemoryAdapter):
                     self.concept_index[concept] = []
                 self.concept_index[concept].append(memory_id)
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.write_times.append(elapsed)
             self.num_writes += 1
 
@@ -94,7 +94,7 @@ class SemanticStoreAdapter(MemoryAdapter):
         Retrieves facts ranked by semantic relevance and importance.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Extract query concepts
             query_concepts = self._extract_concepts(query)
@@ -137,7 +137,7 @@ class SemanticStoreAdapter(MemoryAdapter):
                 for memory_id, (score, content, sem_rel) in sorted_results
             ]
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self._per_query_results.append(results)
@@ -151,7 +151,7 @@ class SemanticStoreAdapter(MemoryAdapter):
     def get_metrics(self) -> MemoryMetrics:
         """Compute performance metrics for semantic store."""
         try:
-            elapsed_seconds = time.time() - self.start_time
+            elapsed_seconds = time.perf_counter() - self.start_time
 
             # Per-query MRR, Recall@K, Precision@K — computed correctly: one
             # reciprocal rank per query at the rank of the first relevant result

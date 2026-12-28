@@ -47,3 +47,40 @@ def test_arena_runner_exposes_opt_in_query_audit(capsys, monkeypatch) -> None:
 
     assert exit_info.value.code == 0
     assert "--query-audit" in capsys.readouterr().out
+
+
+def test_query_audit_help_does_not_overclaim_exclusion(capsys, monkeypatch) -> None:
+    """The trace omits those *fields*, but model text may still quote them."""
+    monkeypatch.setattr(sys, "argv", ["arena_runner.py", "--help"])
+
+    with pytest.raises(SystemExit):
+        arena_runner.main()
+
+    help_text = " ".join(capsys.readouterr().out.split())
+
+    assert "may quote" in help_text
+    assert "raw query, gold answer, and retrieved context are excluded" not in help_text
+
+
+def test_query_audit_warns_when_output_dir_is_not_git_ignored(tmp_path) -> None:
+    """A tracked output directory would stage dataset-derived text into a repo."""
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_text("ignored_out/\n", encoding="utf-8")
+
+    ignored = tmp_path / "ignored_out" / "study_x"
+    tracked = tmp_path / "tracked_out" / "study_x"
+    ignored.mkdir(parents=True)
+    tracked.mkdir(parents=True)
+
+    assert arena_runner._query_audit_location_warning(ignored) is None
+
+    warning = arena_runner._query_audit_location_warning(tracked)
+    assert warning is not None
+    assert str(tracked) in warning
+
+
+def test_query_audit_location_warning_is_silent_outside_a_repo(tmp_path) -> None:
+    """Outside a git checkout the runner cannot decide, so it must not cry wolf."""
+    assert arena_runner._query_audit_location_warning(tmp_path) is None

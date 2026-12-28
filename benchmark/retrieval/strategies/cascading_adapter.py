@@ -44,7 +44,7 @@ class CascadingAdapter(RetrievalStrategy):
     def initialize(self, documents: list[dict[str, Any]]) -> None:
         """Initialize both adapters."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             # Store documents
@@ -57,7 +57,7 @@ class CascadingAdapter(RetrievalStrategy):
             # Pre-compute stage 2 embeddings (optimization for large benchmarks)
             self._initialize_stage2_cache(documents)
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize cascading: {e}")
@@ -87,7 +87,7 @@ class CascadingAdapter(RetrievalStrategy):
             raise ValueError("top_k must be positive integer")
 
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Stage 1: Sparse retrieval (fast filtering)
             stage1_k = max(100, top_k * 5)  # Get 5x more candidates
@@ -95,7 +95,7 @@ class CascadingAdapter(RetrievalStrategy):
 
             if not sparse_results:
                 # No candidates, return empty
-                elapsed = time.time() - start
+                elapsed = time.perf_counter() - start
                 self.query_times.append(elapsed)
                 self.num_queries += 1
                 return []
@@ -110,7 +110,7 @@ class CascadingAdapter(RetrievalStrategy):
                 # Fallback: Use temporary adapter if cache unavailable
                 results = self._rerank_with_temp_adapter(query, stage1_doc_ids, stage1_doc_ids, top_k)
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)
@@ -222,7 +222,7 @@ class CascadingAdapter(RetrievalStrategy):
                 strategy_name="cascading",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

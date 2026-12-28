@@ -32,7 +32,7 @@ class QuantizedAdapter(RetrievalStrategy):
     def initialize(self, documents: list[dict[str, Any]]) -> None:
         """Initialize quantized embeddings."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             # Store documents
@@ -71,7 +71,7 @@ class QuantizedAdapter(RetrievalStrategy):
                 for doc_id, text in zip(doc_ids, texts):
                     self.embeddings[doc_id] = self._quantized_embedding(text)
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize quantized: {e}")
@@ -79,7 +79,7 @@ class QuantizedAdapter(RetrievalStrategy):
     def search(self, query: str, top_k: int = 10) -> list[dict[str, Any]]:
         """Search using quantized embeddings."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             results = []
 
             try:
@@ -121,7 +121,7 @@ class QuantizedAdapter(RetrievalStrategy):
                     "content": self.documents.get(doc_id, ""),
                 })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)
@@ -167,7 +167,7 @@ class QuantizedAdapter(RetrievalStrategy):
                 strategy_name="quantized",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

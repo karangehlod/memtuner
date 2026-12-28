@@ -36,7 +36,7 @@ class HybridFusionAdapter(RetrievalStrategy):
     def initialize(self, documents: list[dict[str, Any]]) -> None:
         """Initialize both sparse and dense adapters."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             # Store documents
@@ -46,7 +46,7 @@ class HybridFusionAdapter(RetrievalStrategy):
             self.sparse_adapter.initialize(documents)
             self.dense_adapter.initialize(documents)
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize hybrid fusion: {e}")
@@ -54,7 +54,7 @@ class HybridFusionAdapter(RetrievalStrategy):
     def search(self, query: str, top_k: int = 10) -> list[dict[str, Any]]:
         """Search using hybrid fusion with RRF."""
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Get results from both strategies
             sparse_results = self.sparse_adapter.search(query, top_k=100)
@@ -84,7 +84,7 @@ class HybridFusionAdapter(RetrievalStrategy):
                     "content": self.documents.get(doc_id, ""),
                 })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)
@@ -129,7 +129,7 @@ class HybridFusionAdapter(RetrievalStrategy):
                 strategy_name="hybrid_fusion",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

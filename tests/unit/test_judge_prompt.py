@@ -95,3 +95,28 @@ def test_end_to_end_result_does_not_retain_audit_evidence_by_default() -> None:
     assert result.audit_generated_answer is None
     assert result.judge_raw_score is None
     assert result.judge_raw_response is None
+
+
+def test_token_f1_audit_retains_no_verbatim_retrieved_context() -> None:
+    """In token_f1 mode the "generated answer" is the retrieved corpus text itself.
+
+    EndToEndEvaluator builds it by joining retrieved memory contents, so no audit
+    field may carry it through — only the llm_judge path produces model-written
+    text that is eligible for the trace.
+    """
+    secret_context = "VERBATIM-CORPUS-SENTINEL stored in the retrieved memory."
+
+    result = EndToEndEvaluator(judge_method="token_f1").evaluate_query(
+        query="What is the answer?",
+        gold_answer="A correct answer.",
+        retrieved_memory_contents=[secret_context],
+        retrieval_recall=1.0,
+        include_audit_evidence=True,
+    )
+
+    assert result.judge_method == "token_f1"
+    assert result.audit_generated_answer is None
+    assert result.judge_raw_score is None
+    assert result.judge_raw_response is None
+    audited = (result.audit_generated_answer, result.judge_raw_response)
+    assert not any(field and "SENTINEL" in field for field in audited)

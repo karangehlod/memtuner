@@ -45,7 +45,7 @@ class LearnedDenseAdapter(RetrievalStrategy):
             RuntimeError: If initialization fails.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             # Try to import transformers
@@ -87,7 +87,7 @@ class LearnedDenseAdapter(RetrievalStrategy):
                 for doc_id, text in zip(doc_ids, texts):
                     self.doc_embeddings[doc_id] = self._learned_embedding(text)
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize learned dense: {e}")
@@ -110,7 +110,7 @@ class LearnedDenseAdapter(RetrievalStrategy):
             RuntimeError: If search fails.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             results = []
 
@@ -146,7 +146,7 @@ class LearnedDenseAdapter(RetrievalStrategy):
                     "content": self.documents.get(doc_id, ""),
                 })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)
@@ -198,7 +198,7 @@ class LearnedDenseAdapter(RetrievalStrategy):
                 strategy_name="learned_dense",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:

@@ -93,6 +93,9 @@ class ScenarioRunner:
         self._total_injected = 0
         self._memory_content_by_id: dict[str, str] = {}
         self._query_log_count: int = 0
+        # Reset per scenario in run_scenario; initialized here so the audit
+        # record builder never depends on run_scenario having executed first.
+        self._query_audit_index: int = 0
 
     def run_scenario(
         self,

@@ -896,20 +896,29 @@ class StudyAggregator(MatrixAggregator):
                 if (fraction := getattr(result, "test_holdout_fraction", None)) is not None
             }
         )
+        missing_holdout = sum(
+            1
+            for result in self._study_results
+            if getattr(result, "test_holdout_fraction", None) is None
+        )
+        holdout_warnings: list[str] = []
         if 0.0 in holdout_fractions:
-            holdout_warning = (
+            holdout_warnings.append(
                 "A 0.0 holdout fraction is exploratory only and does not provide "
                 "an out-of-sample estimate."
             )
-        elif not holdout_fractions:
-            holdout_warning = (
-                "Holdout fraction was not recorded; out-of-sample evaluation cannot be verified."
+        if missing_holdout:
+            # Reported even when other cells did record a fraction: a merged grid
+            # must not present the recorded value as the whole run's protocol.
+            holdout_warnings.append(
+                f"Holdout fraction is not recorded for {missing_holdout} of "
+                f"{len(self._study_results)} results; out-of-sample evaluation cannot be "
+                "verified for them."
             )
-        else:
-            holdout_warning = ""
         base["evaluation_protocol"] = {
             "test_holdout_fractions": holdout_fractions,
-            "warning": holdout_warning,
+            "results_missing_test_holdout_fraction": missing_holdout,
+            "warning": " ".join(holdout_warnings),
         }
         base["recommendation_scope"] = (
             "Recommendations apply only to the evaluated datasets, workload profile, "
@@ -1059,13 +1068,21 @@ class StudyReporter:
             }
             for result in agg._failed
         ]
+        evaluation_protocol = agg.study_summary().get("evaluation_protocol", {})
+        recorded_holdouts = ", ".join(
+            f"{fraction:.0%}" for fraction in evaluation_protocol.get("test_holdout_fractions", [])
+        )
+        if recorded_holdouts and evaluation_protocol.get("results_missing_test_holdout_fraction"):
+            holdout_text = f"{recorded_holdouts} (+ unrecorded for some cells)"
+        else:
+            holdout_text = recorded_holdouts or "not recorded"
         lines = [
             sep,
             "MEMTUNER — COMPREHENSIVE STUDY REPORT",
             f"Run ID:       {run_id}",
             f"Generated at: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"Cells:        {agg.success_count}/{agg.total} successful",
-            f"Holdout:      {', '.join(f'{fraction:.0%}' for fraction in agg.study_summary().get('evaluation_protocol', {}).get('test_holdout_fractions', [])) or 'not recorded'}",
+            f"Holdout:      {holdout_text}",
             sep,
         ]
         lines += [

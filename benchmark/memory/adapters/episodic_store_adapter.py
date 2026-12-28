@@ -40,7 +40,7 @@ class EpisodicStoreAdapter(MemoryAdapter):
         self.num_writes = 0
         self.num_queries = 0
         self.num_failures = 0
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
 
     def write_memory(self, memory: dict[str, Any]) -> None:
         """Write memory event to episodic store.
@@ -48,7 +48,7 @@ class EpisodicStoreAdapter(MemoryAdapter):
         Stores event with timestamp for temporal ordering.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             memory_id = memory.get("id", "")
             timestamp = memory.get("timestamp", time.time())
@@ -64,7 +64,7 @@ class EpisodicStoreAdapter(MemoryAdapter):
                 "day": memory.get("day", 0),
             }
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.write_times.append(elapsed)
             self.num_writes += 1
 
@@ -82,7 +82,7 @@ class EpisodicStoreAdapter(MemoryAdapter):
         Retrieves memories ranked by temporal recency and importance.
         """
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Score memories by temporal recency and importance
             scores: dict[str, float] = {}
@@ -124,7 +124,7 @@ class EpisodicStoreAdapter(MemoryAdapter):
                 for memory_id, score in sorted_results
             ]
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self._per_query_results.append(results)
@@ -138,7 +138,7 @@ class EpisodicStoreAdapter(MemoryAdapter):
     def get_metrics(self) -> MemoryMetrics:
         """Compute performance metrics for episodic store."""
         try:
-            elapsed_seconds = time.time() - self.start_time
+            elapsed_seconds = time.perf_counter() - self.start_time
 
             # Per-query MRR, Recall@K, Precision@K — computed correctly: one
             # reciprocal rank per query at the rank of the first relevant result

@@ -20,6 +20,7 @@ from benchmark.cli.commands.report_command import generate_report
 from benchmark.cli.commands.run_command import run_benchmark
 from benchmark.cli.commands.sweep_command import sweep_benchmark
 from benchmark.cli.commands.validate_command import validate_config
+from benchmark.common.stdio import ensure_utf8_stdio as _ensure_utf8_stdio
 
 
 def _load_repo_env() -> None:
@@ -119,6 +120,7 @@ def cli() -> None:
     Run `memtuner <command> --help` for details. Advanced/legacy commands
     are hidden from this list but still available (see docs/RUNBOOK.md).
     """
+    _ensure_utf8_stdio()
     _load_repo_env()
 
 

@@ -122,11 +122,9 @@ except ImportError:
 def main() -> None:
     import argparse
 
-    if sys.platform == "win32":
-        for stream in (sys.stdout, sys.stderr):
-            reconfigure = getattr(stream, "reconfigure", None)
-            if reconfigure is not None:
-                reconfigure(encoding="utf-8")
+    from benchmark.common.stdio import ensure_utf8_stdio
+
+    ensure_utf8_stdio()
 
     parser = argparse.ArgumentParser(
         description="MemTuner — Comprehensive Study Runner",
@@ -1928,8 +1926,15 @@ def _run_single_dataset(
 
         try:
             from benchmark.memory.strategies.bm25_strategy import _BM25_CORPUS_CACHE
-            from benchmark.memory.strategies.embeddings_strategy import _INDEX_CACHE
-            cache_info = (f"  embed-cache={len(_INDEX_CACHE)} entries  "
+            from benchmark.memory.strategies.embeddings_strategy import (
+                _INDEX_CACHE,
+                _INDEX_CACHE_MAX,
+                index_cache_stats,
+            )
+            _stats = index_cache_stats()
+            cache_info = (f"  embed-cache={len(_INDEX_CACHE)}/{_INDEX_CACHE_MAX} entries "
+                          f"(hits={_stats['hits']} misses={_stats['misses']} "
+                          f"evictions={_stats['evictions']})  "
                           f"bm25-cache={len(_BM25_CORPUS_CACHE)} entries")
         except Exception:
             cache_info = ""

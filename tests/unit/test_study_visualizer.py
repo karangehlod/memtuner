@@ -50,6 +50,31 @@ def test_visualizer_marks_missing_holdout_not_recorded(tmp_path) -> None:
 
 
 @pytest.mark.unit
+def test_visualizer_flags_grid_with_only_partial_holdout_metadata(tmp_path) -> None:
+    """A merged legacy grid must not be captioned as a clean 20% holdout run."""
+    def _result(holdout):
+        return SimpleNamespace(
+            success=True,
+            study_phase="phase1_baselines",
+            decay_policy="none",
+            lambda_value=0.0,
+            retrieval_strategy="bm25",
+            test_holdout_fraction=holdout,
+        )
+
+    visualizer = StudyVisualizer(
+        [_result(0.2), _result(None)],
+        tmp_path,
+        run_metadata={"leakage": {"status": "clean"}},
+    )
+
+    caption = visualizer._evaluation_caption()
+
+    assert "20%" in caption
+    assert "unrecorded" in caption
+
+
+@pytest.mark.unit
 def test_ci_comparison_renders_constant_recall_without_negative_error_bars(tmp_path) -> None:
     from benchmark.reporting.study_visualizer import _require_matplotlib
 

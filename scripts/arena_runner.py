@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -43,6 +44,36 @@ from benchmark.workload.study_matrix import StudyCell
 
 KNOWN_EXTERNAL_BACKENDS = {"mem0", "graphiti", "zep"}  # letta: ARENA_PLAN task 1.5
 # zep = Zep CLOUD (paid, dormant per ground rule 9); graphiti is the free slot.
+
+
+def _query_audit_location_warning(output_dir: Path) -> str | None:
+    """Warn when query-audit traces would land in a non-git-ignored directory.
+
+    Traces contain model text that may quote dataset content, and this project
+    deliberately keeps datasets out of git history (see .gitignore). Returns the
+    warning text, or None when the directory is ignored or git cannot decide —
+    outside a checkout, or without git installed, there is nothing to warn about.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "check-ignore", "-q", str(output_dir)],
+            cwd=str(output_dir),
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # 0 = ignored, 1 = not ignored, anything else (128) = not a repo / failure.
+    if completed.returncode != 1:
+        return None
+    return (
+        f"  WARNING: --query-audit traces will be written to {output_dir}, which git "
+        "does not ignore.\n"
+        "           Rows carry model text that may quote dataset content. Do not "
+        "commit them;\n"
+        "           use --output-dir data/output or add an ignore rule."
+    )
 
 
 def build_arena_cells(
@@ -136,6 +167,10 @@ def _configure_judge_environment(model: str, endpoint: str) -> None:
 
 
 def main() -> int:
+    from benchmark.common.stdio import ensure_utf8_stdio
+
+    ensure_utf8_stdio()
+
     parser = argparse.ArgumentParser(description="MemTuner Arena Runner")
     parser.add_argument("--systems", nargs="+", required=True,
                         help=f"Systems to run: native, {', '.join(sorted(KNOWN_EXTERNAL_BACKENDS))}")
@@ -156,8 +191,10 @@ def main() -> int:
         "--query-audit",
         action="store_true",
         help=(
-            "Write local per-query JSONL traces under the run output directory; "
-            "raw query, gold answer, and retrieved context are excluded"
+            "Write local per-query JSONL traces under the run output directory. "
+            "No raw query, gold answer, or retrieved-context field is recorded, but "
+            "the generated answer and raw judge response are model text that may "
+            "quote any of them. Keep the traces local and review before sharing"
         ),
     )
     parser.add_argument("--no-plots", action="store_true")
@@ -215,6 +252,11 @@ def main() -> int:
         out_dir = Path(args.output_dir) / f"study_{run_id}"
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        if args.query_audit:
+            location_warning = _query_audit_location_warning(out_dir)
+            if location_warning:
+                print(location_warning)
+
         scheduler = StudyScheduler(max_workers=args.workers, output_dir=str(out_dir), run_id=run_id)
         results = scheduler.run(
             cells,
@@ -223,10 +265,13 @@ def main() -> int:
             query_audit_enabled=args.query_audit,
         )
         if args.query_audit:
-            audit_pattern = out_dir / "query_audit_*.jsonl"
+            audit_pattern = out_dir / f"query_audit_{run_id}_<cell_id>.jsonl"
             print(
-                f"  Query audit JSONL: {audit_pattern} "
-                "(local-only; excludes raw query, gold answer, and retrieved context)"
+                f"  Query audit JSONL (one file per cell): {audit_pattern}\n"
+                "    Local-only. No raw query, gold answer, or retrieved-context field is "
+                "recorded,\n"
+                "    but the generated answer and raw judge response may quote them. "
+                "Review before sharing."
             )
 
         failed = [r for r in results if not r.success]

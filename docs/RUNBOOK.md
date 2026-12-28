@@ -93,7 +93,11 @@ Rules baked into this command:
   user groups; each selected user contributes all of their history and queries.
 - **Merged-grid metadata:** if a legacy grid omits `test_holdout_fraction`,
   reports show the holdout as not recorded; do not infer the run's fraction from
-  the current default or claim that out-of-sample evaluation is verified.
+  the current default or claim that out-of-sample evaluation is verified. When
+  only *some* cells recorded a fraction, the report header and plot captions read
+  `<fraction> (+ unrecorded for some cells)` and `study_summary()` reports
+  `results_missing_test_holdout_fraction`. Treat that as an unverified protocol
+  for the affected cells, not as the whole run's holdout.
 - **Seeds:** 10 seeds × ≥3 memory types ⇒ N ≥ 30 per strategy, the minimum for
   publishable bootstrap CIs.
 - **Judge:** pinned in `configs/study_defaults.yaml` (`judge.model`), applied

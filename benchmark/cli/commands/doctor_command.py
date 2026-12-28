@@ -163,6 +163,117 @@ def _write_env(config: dict[str, str], env_path: Path) -> None:
     env_path.write_text("\n".join(result) + "\n", encoding="utf-8")
 
 
+# Memory types a typical dataset contributes to the sweep. LoCoMo yields two
+# (episodic, preference); doctor cannot know the real count without loading the
+# dataset, so the printed estimate states this assumption.
+_TYPICAL_MEMORY_TYPES = 2
+
+# Seconds per cell, per phase family, measured on a verified `--mode full` run:
+# LoCoMo, CUDA (RTX PRO 3000 Blackwell), 19 workers, 2 memory types, 90 cells,
+# 2026-12-28 — Phase 1 23s/6 cells, P2 876s/14, P3 995s/36, P4 1261s/28,
+# P5 1655s/6. MPS and CPU are scaled from the CUDA baseline, not measured.
+_PER_CELL_SECONDS: dict[str, dict[str, float]] = {
+    "cuda": {"bm25": 4.0, "embed": 63.0, "hybrid": 28.0, "decay": 45.0, "rerank": 276.0},
+    "mps":  {"bm25": 4.0, "embed": 210.0, "hybrid": 93.0, "decay": 150.0, "rerank": 828.0},
+    "cpu":  {"bm25": 4.0, "embed": 1260.0, "hybrid": 560.0, "decay": 900.0, "rerank": 5520.0},
+}
+
+# Cells each phase contributes *per memory type* (see study_matrix.py).
+_BM25_CELLS = 3          # bm25, bm25l, recency
+_EXTRA_EMBED_CELLS = 2   # the two additional all-MiniLM variants beyond n_models
+_HYBRID_WEIGHTS = 18     # BM25/semantic weight sweep
+_DECAY_CELLS = 14        # decay policy x lambda
+_RERANKER_CELLS = 3      # reranker comparison
+
+
+def configured_embedding_models(
+    skip_models: list[str] | None = None,
+    study_config: str = "configs/study_defaults.yaml",
+) -> list[str]:
+    """Return the embedding models a study will actually sweep.
+
+    The model list lives in YAML (`embedding.local_models` plus `api_models`);
+    `study_matrix.EMBEDDING_MODELS_LOCAL` is a deliberately empty
+    backward-compat stub and must not be counted.
+
+    Args:
+        skip_models: Models excluded by `--skip-models` or the YAML skip list,
+            matched on either the full name or the bare model name.
+        study_config: Path to the study config, relative to the repo root.
+
+    Returns:
+        Model names, empty if the config is missing or declares none.
+    """
+    repo_root = Path(__file__).resolve().parents[3]
+    config_path = repo_root / study_config
+    if not config_path.exists():
+        return []
+    try:
+        import yaml
+
+        with open(config_path, encoding="utf-8") as handle:
+            config = yaml.safe_load(handle) or {}
+    except (OSError, ValueError):
+        return []
+
+    embedding = config.get("embedding", {}) or {}
+    models: list[str] = list(embedding.get("local_models") or [])
+    models += list(embedding.get("api_models") or [])
+
+    excluded = {m.lower() for m in (skip_models or [])}
+    excluded |= {m.lower() for m in (embedding.get("skip") or [])}
+    return [
+        model
+        for model in models
+        if model.lower() not in excluded
+        and model.split("/")[-1].lower() not in excluded
+    ]
+
+
+def estimate_run_times(
+    workers: int,
+    backend: str,
+    n_models: int,
+    n_memory_types: int = _TYPICAL_MEMORY_TYPES,
+) -> dict[str, int]:
+    """Estimate wall-clock seconds for each study mode.
+
+    Phases 2-5 are sweeps whose cost scales with the number of cells, and the
+    cell count scales with the dataset's memory types. Treating them as fixed
+    costs understated `--mode full` by more than an order of magnitude.
+
+    Args:
+        workers: Parallel workers (only Phase 1's BM25 cells parallelise; the
+            embedding and hybrid phases are sequential because they own the GPU).
+        backend: "cuda", "mps", or anything else (treated as CPU).
+        n_models: Embedding models that will actually run.
+        n_memory_types: Memory types present in the dataset.
+
+    Returns:
+        Seconds per mode, keyed "quick", "default", and "full".
+    """
+    cost = _PER_CELL_SECONDS.get(backend, _PER_CELL_SECONDS["cpu"])
+    types = max(1, n_memory_types)
+
+    # Phase 1: BM25 + recency per memory type, parallelised across workers.
+    phase1 = max(20.0, _BM25_CELLS * types * cost["bm25"] / max(1, workers))
+    # Phase 2: one cell per (model, memory type) plus the extra MiniLM variants,
+    # sequential because embedding cells own the GPU.
+    phase2 = (n_models + _EXTRA_EMBED_CELLS) * types * cost["embed"]
+    # Phase 3: BM25/semantic weight sweep for the winning model.
+    phase3 = _HYBRID_WEIGHTS * types * cost["hybrid"]
+    # Phase 4: decay policy x lambda sweep.
+    phase4 = _DECAY_CELLS * types * cost["decay"]
+    # Phase 5: reranker comparison - few cells, but by far the costliest each.
+    phase5 = _RERANKER_CELLS * types * cost["rerank"]
+
+    return {
+        "quick": int(phase1),
+        "default": int(phase1 + phase2 + phase3),
+        "full": int(phase1 + phase2 + phase3 + phase4 + phase5),
+    }
+
+
 def run_doctor(verbose: bool = False, apply: bool = False) -> None:
     """Run the full system capability check and print hardware analysis.
 
@@ -390,35 +501,22 @@ def run_doctor(verbose: bool = False, apply: bool = False) -> None:
 
     _section("Estimated Run Times (LoCoMo dataset, 1,977 queries)")
 
-    # BM25 scales well with workers; embedding is sequential (GPU)
-    bm25_time_s = max(30, int(200 / workers))
-    # Time per embedding model varies significantly by GPU backend:
-    #   CUDA (NVIDIA): ~90s  — batched CUDA kernels, optimal
-    #   MPS  (Apple):  ~300s — Metal kernels, ~3x slower than CUDA for this workload
-    #   CPU:           ~1800s — ~20x slower than CUDA
-    if CUDA_AVAILABLE:
-        embed_time_per_model_s = 90
-        reranker_time_s = 60
-        decay_time_s = 120
-    elif MPS_AVAILABLE:
-        embed_time_per_model_s = 300
-        reranker_time_s = 180
-        decay_time_s = 200
-    else:
-        embed_time_per_model_s = 1800
-        reranker_time_s = 600
-        decay_time_s = 300
+    # Count only models that will actually run (skip_models excluded).
+    # Read from the study YAML — study_matrix.EMBEDDING_MODELS_LOCAL is an
+    # empty backward-compat stub and would always collapse this to one model.
+    n_local_models = max(1, len(configured_embedding_models(skip_models=skip_models)))
 
-    # Count only models that will actually run (skip_models excluded)
-    from benchmark.workload.study_matrix import EMBEDDING_MODELS_LOCAL
-    n_local_models = max(1, len([m for m in EMBEDDING_MODELS_LOCAL
-                                  if m.split("/")[-1] not in skip_models
-                                  and m not in skip_models]))
-
+    backend = "cuda" if CUDA_AVAILABLE else "mps" if MPS_AVAILABLE else "cpu"
+    estimates = estimate_run_times(
+        workers=workers,
+        backend=backend,
+        n_models=n_local_models,
+        n_memory_types=_TYPICAL_MEMORY_TYPES,
+    )
     times = {
-        "quick  (Phase 1 only, BM25 + Recency)":         bm25_time_s,
-        "default (Phases 1–3, adds embeddings + hybrid)": bm25_time_s + n_local_models * embed_time_per_model_s + 60,
-        "full   (all 5 phases)":                          bm25_time_s + n_local_models * embed_time_per_model_s + reranker_time_s + decay_time_s,
+        "quick  (Phase 1 only, BM25 + Recency)":          estimates["quick"],
+        "default (Phases 1–3, adds embeddings + hybrid)":  estimates["default"],
+        "full   (all 5 phases)":                           estimates["full"],
     }
     for label, secs in times.items():
         mins = secs // 60
@@ -429,6 +527,15 @@ def run_doctor(verbose: bool = False, apply: bool = False) -> None:
         else:
             t_str = f"~{mins // 60}h {mins % 60}m"
         _info(f"--mode {label}", t_str)
+
+    print()
+    _model_word = "model" if n_local_models == 1 else "models"
+    print(f"  Assumes {_TYPICAL_MEMORY_TYPES} memory types and "
+          f"{n_local_models} embedding {_model_word}; cost scales with both.")
+    if backend == "cuda":
+        print("  Calibrated on a measured 90-cell LoCoMo run (2026-12-28).")
+    else:
+        print(f"  {backend.upper()} figures are scaled from the CUDA baseline, not measured.")
 
     # env var config derived from hardware (no editorial judgment — pure measurement)
     env_config: dict[str, str] = {

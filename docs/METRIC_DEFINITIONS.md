@@ -193,6 +193,83 @@ P@1 = 1.0  if retrieved_ids[0] ∈ gold_set
 
 ---
 
+### 2.6 Contamination Rate
+
+The share of returned memories that are *not* in the gold set — "of the K
+memories about to be fed to the LLM, what fraction is noise?"  It is the
+hallucination-risk counterpart to Precision@K.
+
+**Formula**
+
+```
+Contamination = |{retrieved_ids} \ gold_set| / |{retrieved_ids}|
+```
+
+**Denominator rule:** the number of items actually returned, *not* K.  This is
+the one place the denominator differs from Precision@K; with the same `top_k`
+and a full result list, `contamination_rate + precision_at_k = 1.0`.
+
+**Range:** [0.0, 1.0].  Lower is better (inverted relative to every other
+metric here — do not average it into a score without flipping the sign).
+
+**Edge cases:**
+- `retrieved_ids` empty → 0.0, `query_count=1` (nothing retrieved is not noise)
+- Duplicate IDs → set semantics deduplicate before the difference
+
+**Also reported:** `details["statistical_fpr"]` carries the textbook false
+positive rate using the corpus size as the negative-class denominator
+(`corpus_size` is set from the dataset at compose time).  The headline
+`contamination_rate` keeps the ratio above for continuity with earlier runs.
+
+**Implementation:** `benchmark/evaluation/false_positive.py`, metric key
+`"benchmark.contamination_rate"`, consumed as
+`ScenarioMetrics.contamination_rate`.
+
+---
+
+### 2.7 Temporal Accuracy
+
+The share of retrieved memories created inside the query's expected day window —
+"did the system respect the question's time constraint?"
+
+**Formula**
+
+```
+not_before = expected_day_range[0] - tolerance_days
+not_after  = expected_day_range[1] + tolerance_days
+
+TemporalAccuracy = |{d ∈ retrieved_days : not_before ≤ d ≤ not_after}|
+                   / |retrieved_days|
+```
+
+**Range:** [0.0, 1.0].  Higher is better.
+
+**Denominator rule:** only retrieved IDs with a *known* creation day. Modules
+that do not implement `CreationDayTracker` contribute no day, and those IDs are
+excluded from both numerator and denominator rather than counted as misses.
+
+**Edge cases:**
+- Nothing retrieved → **0.0** with `query_count=1`. Returning 1.0 ("vacuously
+  true") would reward a system that retrieves nothing and would mask retrieval
+  failure in the composite.
+- No temporal constraint on the query → `query_count=0`, which **excludes** the
+  query from the aggregate instead of scoring it. `_build_scenario_metrics()`
+  skips results with `query_count == 0`.
+- No `EvaluationContext` (ID-only `evaluate()`) → also `query_count=0`; there is
+  no window to check, so it is reported as not-applicable, never as a pass.
+
+Because non-temporal queries are excluded, `temporal_accuracy` is averaged over
+a **different, usually smaller query set** than Recall@K. `ScenarioMetrics`
+records that population as `temporal_query_count`; report it alongside the
+value, and treat a temporal accuracy derived from very few queries as
+preliminary.
+
+**Implementation:** `benchmark/evaluation/temporal.py`, metric key
+`"benchmark.temporal_accuracy"`, consumed as
+`ScenarioMetrics.temporal_accuracy`.
+
+---
+
 ## 3. Statistical Methods
 
 ### 3.1 Macro-Averaging
@@ -440,11 +517,13 @@ metrics but does not incorporate latency.
 
 | Metric | Formula | Evaluator / Function | File | Function / Method | Called From |
 |--------|---------|---------------------|------|-------------------|-------------|
-| MRR@K | `1 / rank_first_relevant` (0 if no hit) | `MRREvaluator` | `benchmark/evaluation/ranking.py` | `MRREvaluator.evaluate()` line ~95 | `composer.py _build_evaluators()` line ~380 |
-| NDCG@K | `DCG@K / IDCG@K` (binary gain, dedup) | `NDCGEvaluator` | `benchmark/evaluation/ranking.py` | `NDCGEvaluator.evaluate()` line ~203 | `composer.py _build_evaluators()` line ~382 |
-| Precision@K | `\|retrieved[:K] ∩ gold\| / K` | `PrecisionAtKEvaluator` | `benchmark/evaluation/ranking.py` | `PrecisionAtKEvaluator.evaluate()` line ~323 | `composer.py _build_evaluators()` line ~369 |
-| Precision@1 | `P@K` with K=1 | `PrecisionAtKEvaluator(top_k=1)` | `benchmark/evaluation/ranking.py` | `PrecisionAtKEvaluator.evaluate()` line ~323 | `composer.py _build_evaluators()` line ~384 |
-| Recall@K | `\|retrieved[:K] ∩ gold\| / \|gold\|` | `RecallAtKEvaluator` | `benchmark/evaluation/ranking.py` | `RecallAtKEvaluator.evaluate()` line ~424 | `composer.py _build_evaluators()` line ~368 |
+| MRR@K | `1 / rank_first_relevant` (0 if no hit) | `MRREvaluator` | `benchmark/evaluation/ranking.py` | `MRREvaluator.evaluate()` line ~95 | `composer.py _build_evaluators()` line ~435 |
+| NDCG@K | `DCG@K / IDCG@K` (binary gain, dedup) | `NDCGEvaluator` | `benchmark/evaluation/ranking.py` | `NDCGEvaluator.evaluate()` line ~203 | `composer.py _build_evaluators()` line ~436 |
+| Precision@K | `\|retrieved[:K] ∩ gold\| / K` | `StandardPrecisionEvaluator` | `benchmark/evaluation/precision.py` | `StandardPrecisionEvaluator.evaluate()` line ~95 | `composer.py _build_evaluators()` line ~422 |
+| Precision@1 | `P@K` with K=1 | `PrecisionAtKEvaluator(top_k=1)` | `benchmark/evaluation/ranking.py` | `PrecisionAtKEvaluator.evaluate()` line ~323 | `composer.py _build_evaluators()` line ~439 |
+| Recall@K | `\|retrieved[:K] ∩ gold\| / \|gold\|` | `RecallEvaluator` | `benchmark/evaluation/recall.py` | `RecallEvaluator.evaluate()` line ~88 | `composer.py _build_evaluators()` line ~421 |
+| Contamination rate | `\|retrieved \ gold\| / \|retrieved\|` (lower is better) | `FalsePositiveEvaluator` | `benchmark/evaluation/false_positive.py` | `.evaluate()` | `composer.py _build_evaluators()` |
+| Temporal accuracy | `\|days in [not_before, not_after]\| / \|known days\|` | `TemporalAccuracyEvaluator` | `benchmark/evaluation/temporal.py` | `.evaluate_temporal()` line ~54 | `composer.py _build_evaluators()` |
 | MRR (util) | same as MRR@K above | — | `benchmark/retrieval/metrics_utils.py` | `compute_mrr()` line ~61 | `compute_metric_summary()` line ~415 |
 | NDCG@K (util) | same as NDCG@K above | — | `benchmark/retrieval/metrics_utils.py` | `compute_ndcg()` line ~113 | `compute_metric_summary()` line ~416 |
 | Recall@K (util) | same as Recall@K above | — | `benchmark/retrieval/metrics_utils.py` | `compute_recall_at_k()` line ~185 | `compute_metric_summary()` lines ~410–413 |
@@ -460,6 +539,45 @@ metrics but does not incorporate latency.
 | recall_lift_vs_none | `avg_recall(reranker) - baseline_recall_none` | — | `benchmark/workload/study_aggregator.py` | `StudyAggregator.rank_by_reranker()` line ~226 | leaderboard JSON |
 | Score-estimated pseudo-gold | `{doc_id for r in results if score >= 0.5}` | — | `benchmark/retrieval/metrics_utils.py` | `estimate_relevance_from_scores()` line ~283 | `compute_metric_summary()` fallback |
 | ScenarioMetrics assembly | `avg()` over per-query EvaluationResult values | — | `benchmark/orchestrator/scenario_runner.py` | `_build_scenario_metrics()` line ~768 | `ScenarioRunner._run_scenario()` |
+
+> [!NOTE]
+> **Two evaluator families exist — only one is wired for the headline metrics.**
+> `benchmark/evaluation/ranking.py` also defines `RecallAtKEvaluator` and
+> `PrecisionAtKEvaluator(top_k=recall_k)`, but `BenchmarkComposer` does **not**
+> use them for Recall@K / Precision@K; it wires `RecallEvaluator`
+> (`recall.py`) and `StandardPrecisionEvaluator` (`precision.py`). The only
+> `ranking.py` precision instance in the live path is
+> `PrecisionAtKEvaluator(top_k=1)`, which produces Precision@1. Changing
+> `RecallAtKEvaluator` therefore has no effect on reported Recall@K — edit the
+> class named in the table above.
+
+
+---
+
+## 6a. K Propagation
+
+The evaluation K flows from one authoritative source; there is no separate
+hard-coded K in the CLI or the matrix worker.
+
+```
+dataset.evaluation_criteria.recall_k
+        ↓
+BenchmarkComposer._build_evaluators(recall_k)
+        ↓
+RecallEvaluator(top_k=K)
+StandardPrecisionEvaluator(top_k=K)
+FalsePositiveEvaluator(top_k=K)
+MRREvaluator(top_k=K) · NDCGEvaluator(top_k=K)
+        ↓
+ReadQuery(top_k=K) in ScenarioRunner
+        ↓
+Run report includes: recall_k = K
+```
+
+`PrecisionAtKEvaluator(top_k=1)` is the deliberate exception — it is pinned to
+K=1 to produce Precision@1. A `--recall-k` / dataset override changes every
+other evaluator above together, so Recall@K and Precision@K always share a K;
+comparing runs with different K is not meaningful.
 
 ---
 

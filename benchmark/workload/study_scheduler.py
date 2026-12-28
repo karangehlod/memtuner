@@ -526,9 +526,18 @@ class StudyScheduler:
         cell_id: str,
         records: Sequence[Mapping[str, Any]],
     ) -> Path:
-        """Write minimized query audit records to a local JSONL artifact."""
-        path = output_dir / f"query_audit_{run_id}.jsonl"
-        with path.open("w", encoding="utf-8") as audit_file:
+        """Write minimized query audit records to a local per-cell JSONL artifact.
+
+        One artifact per (run, cell): study cells share a ThreadPoolExecutor, so a
+        run-scoped filename would let concurrent cells truncate each other's
+        evidence. ``cell_id`` is a 12-char hex digest, so it is filename-safe.
+
+        The file is created owner-only: rows carry model-generated text that may
+        quote dataset content (see ``_QUERY_AUDIT_FIELDS``).
+        """
+        path = output_dir / f"query_audit_{run_id}_{cell_id}.jsonl"
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as audit_file:
             for record in records:
                 row = {
                     "schema_version": 1,

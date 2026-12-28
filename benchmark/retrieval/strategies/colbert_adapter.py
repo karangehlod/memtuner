@@ -36,7 +36,7 @@ class ColBERTAdapter(RetrievalStrategy):
     def initialize(self, documents: list[dict[str, Any]]) -> None:
         """Initialize ColBERT token embeddings."""
         try:
-            start = time.time()
+            start = time.perf_counter()
             self.start_time = start
 
             # Try to import ColBERT or use fallback
@@ -81,7 +81,7 @@ class ColBERTAdapter(RetrievalStrategy):
                         self._simple_embedding(t) for t in tokens
                     ]
 
-            self.build_time = time.time() - start
+            self.build_time = time.perf_counter() - start
 
         except Exception as e:
             raise RuntimeError(f"Failed to initialize ColBERT: {e}")
@@ -89,7 +89,7 @@ class ColBERTAdapter(RetrievalStrategy):
     def search(self, query: str, top_k: int = 10) -> list[dict[str, Any]]:
         """Search using ColBERT MaxSim scoring."""
         try:
-            start = time.time()
+            start = time.perf_counter()
 
             # Tokenize query
             query_tokens = self._tokenize(query)
@@ -125,7 +125,7 @@ class ColBERTAdapter(RetrievalStrategy):
                     "content": self.documents.get(doc_id, ""),
                 })
 
-            elapsed = time.time() - start
+            elapsed = time.perf_counter() - start
             self.query_times.append(elapsed)
             self.num_queries += 1
             self.search_results.extend(results)
@@ -219,7 +219,7 @@ class ColBERTAdapter(RetrievalStrategy):
                 strategy_name="colbert",
                 num_queries=self.num_queries,
                 num_documents=len(self.documents),
-                elapsed_seconds=time.time() - self.start_time,
+                elapsed_seconds=time.perf_counter() - self.start_time,
             )
 
         except Exception as e:
