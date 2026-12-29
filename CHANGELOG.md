@@ -8,6 +8,16 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] — will become 0.1.0 after cloud validation run
 
+### Added
+- **Tail-latency percentiles with reliability flags.** `latency_stats()` in
+  `benchmark/memory/adapters/_sys_metrics.py` reports p50/p95/p99/p99.9/
+  p99.99/max plus expected exceedances and a `reliable` flag per tail
+  percentile (quotable only at >=10 expected exceedances: p99 needs
+  n>=1,000, p99.9 n>=10,000, p99.99 n>=100,000; below that the value is a
+  near-max estimate and is flagged, not quoted). Scaling analysis
+  (`ScalingPoint`) now carries p99.9/p99.99, sample count, and the flags,
+  backward-compatible with existing constructors.
+
 ### Fixed (2026-12-29)
 - **Per-query latency was quantized to ~15.6 ms on Windows.** Both `time.time()`
   *and* `time.monotonic()` resolve to a single system timer tick on Windows

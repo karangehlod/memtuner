@@ -7,6 +7,7 @@ called; they are not background monitors.  Adapters invoke them inside
 Functions
 ---------
 percentile(values, p)    — p-th percentile via linear interpolation
+latency_stats(values)    — tail percentiles with sample-size reliability flags
 peak_rss_mb()            — lifetime peak RSS of the process in MiB
 cpu_percent_snapshot()   — instantaneous CPU% for this PID
 """
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from importlib import import_module
-from typing import Protocol, cast
+from typing import Protocol, TypedDict, cast
 
 
 class _ResourceUsage(Protocol):
@@ -63,6 +64,68 @@ def percentile(values: Sequence[float], p: float) -> float:
     lo, hi = int(idx), min(int(idx) + 1, len(sorted_v) - 1)
     frac = idx - lo
     return sorted_v[lo] * (1 - frac) + sorted_v[hi] * frac
+
+
+# Tail percentiles reported by latency_stats, as (key, percentile).
+_TAIL_PERCENTILES: tuple[tuple[str, float], ...] = (
+    ("p99", 99.0),
+    ("p999", 99.9),
+    ("p9999", 99.99),
+)
+
+# A tail percentile is only quotable when the sample is expected to contain
+# enough observations beyond it.  Below this many expected exceedances the
+# estimate is dominated by the largest few samples (near-max), so callers
+# must flag it instead of quoting it as a percentile.
+_MIN_EXPECTED_EXCEEDANCES = 10.0
+
+
+class LatencyStats(TypedDict):
+    """Tail-latency summary returned by :func:`latency_stats`."""
+
+    n: int
+    mean_ms: float
+    p50_ms: float
+    p95_ms: float
+    p99_ms: float
+    p999_ms: float
+    p9999_ms: float
+    max_ms: float
+    exceedances: dict[str, float]
+    reliable: dict[str, bool]
+
+
+def latency_stats(values_ms: Sequence[float]) -> LatencyStats:
+    """Summarise latencies (ms) with tail percentiles and reliability flags.
+
+    Returns n, mean, p50/p95/p99/p99.9/p99.99/max (linear interpolation,
+    same method as :func:`percentile`), plus per-tail-percentile expected
+    exceedances ``n * (1 - p/100)`` and a ``reliable`` flag that is true
+    only when expected exceedances reach
+    ``_MIN_EXPECTED_EXCEEDANCES`` (p99 needs n>=1,000, p99.9 n>=10,000,
+    p99.99 n>=100,000).  Unreliable tail values are still returned so
+    callers can show them labelled as near-max estimates.
+    """
+    n = len(values_ms)
+    stats: LatencyStats = {
+        "n": n,
+        "mean_ms": sum(values_ms) / n if n else 0.0,
+        "p50_ms": percentile(values_ms, 50.0),
+        "p95_ms": percentile(values_ms, 95.0),
+        "p99_ms": percentile(values_ms, 99.0),
+        "p999_ms": percentile(values_ms, 99.9),
+        "p9999_ms": percentile(values_ms, 99.99),
+        "max_ms": max(values_ms) if n else 0.0,
+        "exceedances": {},
+        "reliable": {},
+    }
+    for key, p in _TAIL_PERCENTILES:
+        expected = n * (1.0 - p / 100.0)
+        stats["exceedances"][key] = expected
+        # Epsilon guards float error at exact thresholds (10000 * 0.001
+        # evaluates to 9.999...), which would flip a boundary sample.
+        stats["reliable"][key] = expected >= _MIN_EXPECTED_EXCEEDANCES - 1e-9
+    return stats
 
 
 def peak_rss_mb() -> float:
