@@ -18,19 +18,16 @@ The protocol exists to guarantee:
 
 ## Canonical Execution Pipeline
 
-A benchmark run follows this high-level pipeline:
+A study run follows this pipeline:
 
-1. Resolve dataset or dataset pack.
-2. Validate dataset schema and metadata.
-3. Resolve benchmark configuration.
-4. Resolve runtime environment and provider settings.
-5. Capture provenance metadata.
-6. Execute benchmark workload.
-7. Compute metric outputs.
-8. Generate reporting artifacts.
-9. Persist run artifacts for replay and review.
+1. Select dataset(s), mode/phases, and runtime options with `memtuner study` or `scripts/study_runner.py`.
+2. Validate the dataset and establish evaluation horizon, query scope, and holdout boundaries.
+3. Expand the study into configuration cells and schedule them.
+4. Compose each cell's memory stores, retrieval strategy, and evaluators.
+5. Execute the workload and collect retrieval metrics, latency, resource measurements, and optional judge results.
+6. Aggregate the successful and failed cells and write the grid, summary, and report artifacts.
 
-Each step must be represented by auditable artifacts or logs when possible.
+The [architecture guide](architecture.md) maps these stages to the current source tree.
 
 ## Required Provenance
 
@@ -108,44 +105,35 @@ If systems are compared under different budgets, different candidate counts, or 
 
 ## Required Artifact Set
 
-Every benchmark run should emit a standard artifact set.
+For a reportable comparison, retain a standard evidence set with the run. The study runner currently writes a grid CSV, summary JSON, and text report; plots are optional. These are the current study outputs, not a guarantee that every provenance field below is captured automatically.
 
-Recommended minimum artifact set:
+Recommended evidence to retain:
 
-- Benchmark report artifact
-- Artifact manifest
-- Optional tagged JSON artifacts emitted by the command
-- Optional figure artifacts
+- Study grid CSV, summary JSON, and text report
+- Dataset path/identity and fingerprint from summary metadata
+- Effective mode/phases, seed(s), model/backend settings, workload/evaluation horizon, and holdout configuration
+- Repository revision, Python/dependency versions, machine/hardware, and any machine-specific runtime settings
+- Relevant optional plots or diagnostics
+
+Keep any manually recorded provenance alongside the run. Do not include dataset content or secrets in a report.
 
 ## Current Implementation Surface
 
-The current implementation does not yet emit a fully separated protocol artifact set such as `run.json`, `metadata.json`, `environment.json`, and `config.yaml` for every run.
+The adaptive study is the primary benchmark workflow. `memtuner study` delegates to `scripts/study_runner.py`; the script can also be invoked directly. The study writes files named `study_<timestamp>_<run-id>_grid.csv`, `study_<timestamp>_<run-id>_summary.json`, and `study_<timestamp>_<run-id>_report.txt`. Plots are optional. The summary contains `run_metadata` including dataset path/fingerprint and evaluation/leakage/holdout details, plus study-level protocol information.
 
-The current concrete artifact surface is centered on `benchmark analyze` and currently includes:
-
-- `benchmark_report.json`
-- `artifact_manifest.json`
-- `benchmark_analysis.png`
-- additional tagged JSON and plot artifacts referenced by the manifest when generated
-
-This means the protocol currently has two layers:
-
-- current implemented artifacts that can be relied on today
-- future protocol artifacts that should be added as Phase 1 work matures
-
-Benchmark-facing documentation and reports should distinguish clearly between these two layers.
+`memtuner analyze` is a separate analysis command and is not the canonical entry point for the multi-phase tuning study. Do not describe its artifact set as the output of `memtuner study`.
 
 ## Current Gaps Between Protocol Intent And Implementation
 
-The following protocol goals are only partially realized in the current implementation surface:
+The study output does not by itself guarantee a complete, standalone environment/provenance bundle. In particular, callers should retain or add the following when making a reportable claim:
 
-- separated run metadata artifact
-- separated environment artifact
-- explicit protocol-version artifacting
-- standardized effective-config artifact for every emitted report set
-- fully formalized dataset fingerprint artifact
+- repository revision/release identifier
+- Python and relevant dependency versions
+- hardware and runtime/provider configuration
+- a fully reconstructable effective configuration and explicit protocol version
+- a durable artifact manifest/checksum list
 
-These are valid Phase 1 implementation targets and should not be described as already guaranteed outputs unless the command behavior is updated.
+The study does record a dataset fingerprint and evaluation metadata in its summary, but that does not replace the remaining provenance above. Documentation and reports must distinguish generated fields from information the operator must retain separately.
 
 ## Reportability Rules
 
@@ -198,6 +186,4 @@ Before using a run in a report or paper, verify:
 
 ## Relationship to the Roadmap
 
-This protocol document satisfies a Phase 0 benchmark-documentation requirement and is the primary input to Phase 1 benchmark-protocol work.
-
-It is intentionally concrete about the current CLI artifact surface so that documentation claims remain aligned with the codebase as it exists today.
+This document defines the evidence standard for current study runs and identifies where implementation support is incomplete. Update its implementation notes when study output shapes or evaluation semantics change.

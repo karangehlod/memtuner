@@ -11,21 +11,20 @@ for the documentation index.
 ## Commands
 
 ```bash
-make test-unit                  # pytest -m unit
-make test                       # full suite (slow: loads embedding models)
-make lint                       # ruff check
-make type-check                 # mypy --strict
-make check-all                  # lint + type-check + test
+python -m pytest -m unit -q
+python -m ruff check benchmark/ scripts/
+python -m mypy benchmark/
 
-python -m pytest tests/unit/test_study_protocol.py -q -p no:randomly   # one file
+python -m pytest tests/unit/test_study_protocol.py -q -p no:randomly
 memtuner doctor                 # hardware probe + a tuned command for this machine
-memtuner study --mode quick     # BM25/recency sanity check, ~30 s, no GPU
-memtuner study --mode full      # all five phases
+python scripts/study_runner.py --gold-dataset data/input/locomo10.json --mode quick
+python scripts/study_runner.py --gold-dataset data/input/locomo10.json --mode full
 ```
 
 mypy runs in `--strict` mode over `benchmark/` and must stay clean. Project
 ruff/ruff-format config in `pyproject.toml` takes precedence over any general
-style guidance.
+style guidance. `make test-unit`, `make test`, `make lint`, `make type-check`,
+and `make check-all` are optional wrappers when Make is installed.
 
 ## Layout
 

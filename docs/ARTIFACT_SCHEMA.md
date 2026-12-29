@@ -2,13 +2,13 @@
 
 ## Purpose
 
-This document describes the current artifact schema emitted by the benchmark CLI, with emphasis on `benchmark analyze`.
+This document describes artifacts emitted by the separate `memtuner analyze` command. It is not the schema for adaptive `memtuner study` outputs.
 
-It is intended to make the current Phase 1 protocol work concrete and auditable without overstating what the code already guarantees.
+It records the implemented analysis-command surface without overstating what the code guarantees.
 
 ## Scope
 
-This document describes the current implemented artifact surface for `benchmark analyze`.
+This document describes the current implemented artifact surface for `memtuner analyze`.
 
 It does not claim that all desired future protocol artifacts already exist. Instead, it distinguishes between:
 
@@ -75,7 +75,7 @@ Operational note:
 
 ### `benchmark_report.json`
 
-This is the primary structured output for a completed or failed `benchmark analyze` run.
+This is the primary structured output for a completed or failed `memtuner analyze` run.
 
 Current top-level fields include:
 
@@ -434,7 +434,7 @@ The current implementation does not yet guarantee separate, first-class artifact
 - `config.yaml` as a standardized emitted copy for every run
 - a versioned artifact schema identifier embedded in every output
 
-These gaps should be treated as active Phase 1 protocol work.
+These gaps are analysis-command artifact limitations; they are separate from the adaptive study outputs described in the [runbook](RUNBOOK.md) and [evaluation protocol](EVALUATION_PROTOCOL.md).
 
 ## Protocol Interpretation Guidance
 

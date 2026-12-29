@@ -98,7 +98,7 @@ class SessionEmbeddingsStrategy(RetrievalStrategy):
 
         # Per-session data
         self._sessions: dict[str, list[MemoryEvent]] = {}  # session_key → memories
-        self._session_embeddings: dict[str, object] = {}  # session_key → embedding
+        self._session_embeddings: dict[str, np.ndarray] = {}  # session_key → embedding
         self._memory_to_session: dict[str, str] = {}  # memory_id → session_key
         self._all_memories: dict[str, MemoryEvent] = {}
 

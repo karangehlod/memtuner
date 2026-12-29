@@ -55,7 +55,7 @@ You have a system with poor recall and you're not sure whether it's the embeddin
 
 ### Do NOT use it when:
 
-- **Your corpus has > 500K memories** — Above ~500K docs, even faiss IndexFlatIP (exact) becomes slow and the embedding matrix may exceed system RAM. See [Scale limits](#scale-limits). Install faiss for the best experience with large corpora: `pip install ".[ann]"`.
+- **You need very large-scale or approximate retrieval** — MemTuner's dense index is exact and held in memory. Check the [capacity guidance](#scale-limits), estimate memory use for your embedding dimensions, and run a representative workload before deciding whether it fits.
 - **You want a quick "is my RAG working?" check** — Use `memtuner study --mode quick` (BM25 baseline only, ~1 min) as a sanity check, but for production validation you want Phases 2–4.
 - **You need online/streaming memory evaluation** — MemTuner evaluates a static corpus with pre-defined gold queries. It does not model memory growth over a live session.
 - **Your task is generation quality, not retrieval** — MemTuner measures Recall@K, MRR, and NDCG. If your primary concern is answer fluency or factual accuracy of generated text, add `--judge-model` to layer an LLM judge on top.
@@ -86,9 +86,9 @@ You have a system with poor recall and you're not sure whether it's the embeddin
 ### Key design decisions
 
 - **Five-phase adaptive study** — each phase uses the prior winner as seed, so later phases automatically build on the best earlier configuration
-- **All embedding and reranker models run directly on GPU** via PyTorch (sentence-transformers) — no HTTP overhead, no Ollama required for retrieval
-- **Statistical significance** — Bootstrap CIs reported when multiple seeds are run; recency baseline anchors every comparison. Meaningful CIs require N ≥ 30 observations per strategy (≥ 10 seeds); 3 seeds is sufficient for sanity-checking only
-- **Early stopping** — Phase 4 (decay sweep) stops testing λ values once performance plateaus, saving up to 40% of cells
+- **Local model execution where configured** — sentence-transformers embeddings and cross-encoder rerankers use the locally selected device (CUDA, MPS, or CPU); optional endpoint-backed models are separate
+- **Statistical summaries** — Bootstrap confidence intervals and significance summaries are available; report sample/seed counts and interpret them in the context of the study design
+- **Early stopping** — Phase 4 can skip subsequent decay-policy work when earlier results show no benefit over the no-decay baseline
 - **Per-dataset recommendations** — the best strategy varies significantly by dataset; results are reported per-dataset, not just as a cross-dataset average
 
 ---
@@ -212,7 +212,7 @@ Batch sizes and worker counts are computed from actual hardware — no manual tu
 | **Windows / Linux — NVIDIA** | CUDA | `device=cuda` | Full support, recommended hardware |
 | **macOS — Apple Silicon (M1/M2/M3/M4)** | MPS | `device=mps` | Full support via PyTorch MPS backend |
 | **Linux — AMD (ROCm)** | ROCm via CUDA compat | `device=cuda` | Install ROCm build of PyTorch |
-| **Any — CPU only** | None | `device=cpu` | Works, ~10–50× slower for embedding phases |
+| **Any — CPU only** | None | `device=cpu` | Supported; embedding phases may take longer. Use `memtuner doctor` to estimate local runtime. |
 
 **Windows — CUDA PyTorch (NVIDIA GPU):**
 ```powershell
@@ -318,10 +318,9 @@ memtuner study --gold-dataset data/input/locomo10.json --mode quick
 # Only specific phases (1=baselines 2=embeddings 3=hybrid 4=decay 5=reranker)
 memtuner study --gold-dataset data/input/locomo10.json --mode custom --phases 1 2
 
-# Statistical run — 3 seeds for bootstrap CIs (~3× longer)
-# NOTE: N=3 seeds × ~4 memory types = ~12 observations per strategy.
-# Bootstrap CIs from N<30 are very wide and not meaningful for publication.
-# Use --seeds with at least 10 seeds for CIs worth reporting.
+# Example repeated-seed run. Runtime grows with the repeated cells.
+# Interpret each reported interval using its actual N and the study protocol;
+# seed count alone does not establish independent observations.
 memtuner study --gold-dataset data/input/locomo10.json --mode full --seeds 42 123 456
 
 # With LLM judge for answer-quality scoring (any OpenAI-compatible endpoint).
@@ -532,22 +531,22 @@ memtuner study \
   --gold-dataset data/input/locomo10.json \
   --mode custom --phases 1
 
-# Phase 2 — Embedding model sweep (~30–90 min depending on GPU)
+# Phase 2 — Embedding model sweep (runtime depends on models, dataset, and device)
 memtuner study \
   --gold-dataset data/input/locomo10.json \
   --mode custom --phases 2
 
-# Phase 3 — Hybrid BM25/semantic weight sweep (~60–120 min)
+# Phase 3 — Hybrid BM25/semantic weight sweep
 memtuner study \
   --gold-dataset data/input/locomo10.json \
   --mode custom --phases 3
 
-# Phase 4 — Temporal decay sweep (~90–180 min)
+# Phase 4 — Temporal decay sweep
 memtuner study \
   --gold-dataset data/input/locomo10.json \
   --mode custom --phases 4
 
-# Phase 5 — Reranker comparison (~30–60 min, CUDA required)
+# Phase 5 — Reranker comparison (CUDA required)
 # On Apple Silicon / CPU: CrossEncoder cells are automatically skipped
 memtuner study \
   --gold-dataset data/input/locomo10.json \
@@ -815,7 +814,7 @@ recall_gate = 0  if Recall@K < 0.01
 
 Weights: Recall (40%) is the primary objective. Precision (25%) penalises noisy results. MRR (20%) rewards correct top-1. Temporal accuracy (15%) rewards correct time-window retrieval (zero-weighted when not applicable).
 
-> **Scope:** the composite is MemTuner's *internal tuning objective* — it ranks configurations against each other and drives Phase 4 early stopping. It is not comparable to numbers published by other memory systems (Mem0, Zep, MemGPT/Letta report LLM-judged answer accuracy, a different pipeline stage). For answer-quality numbers you can put next to theirs, run with the [LLM judge](#llm-judge-configuration) enabled.
+> **Scope:** the composite is MemTuner's *internal tuning objective* for ranking configurations. Phase 4's decay early-stop decisions use Recall@K against a no-decay baseline, not this composite. Neither measure is comparable to answer-quality results from other memory systems; for answer-quality numbers, run with the [LLM judge](#llm-judge-configuration) enabled.
 
 ### Hybrid strategy — Reciprocal Rank Fusion
 
@@ -838,16 +837,15 @@ Standard non-parametric percentile bootstrap (Sakai 2006, Voorhees 2001).
 
 ### Early stopping (Phase 4 — decay sweep)
 
-```
-For each policy ∈ {exponential, logarithmic, linear}:
-  for λ in {0.001, 0.005, 0.01, 0.02, 0.05, 0.10}:
-    Δ = composite_score(λ) − best_composite_so_far
-    if Δ < min_delta (0.005): increment no_improve_counter
-    else: reset counter, update best
-    if counter ≥ patience (3): skip remaining λ values, break
-```
-
-Typically saves 30–50% of Phase 4 cells when optimal λ is found at 0.01–0.02.
+Phase 4 compares each decay policy's best broad-sweep Recall@K with its
+no-decay baseline and skips the fine zoom when decay does not improve recall.
+For embedding/hybrid strategies, an optional fast check first tests the
+strongest decay value; a gain of no more than one percentage point skips that
+policy's remaining broad sweep. `--early-stop-patience` controls how many
+consecutive policies without a recall improvement stop checking later
+policies. BM25-based broad sweeps are scheduled together, so patience does not
+reduce their already-scheduled broad-sweep cells. The amount of work skipped
+depends on the strategy and observed results; no fixed savings are guaranteed.
 
 ---
 
@@ -996,7 +994,7 @@ Run with multiple seeds to get bootstrap CIs:
 python scripts/study_runner.py --mode full --seeds 42 123 456
 ```
 
-Output:
+Illustrative output (values and N vary with the run):
 ```
   STATISTICAL SIGNIFICANCE (95% Bootstrap CI, Recall@K):
     Strategy               Mean    95% CI              Std     N  Sig
@@ -1006,6 +1004,10 @@ Output:
     recency                0.1805  [0.1663, 0.1943]  0.0431  30
     ★ = CIs do not overlap (p < 0.05 approx.)
 ```
+
+The report flags intervals with fewer than 10 observations as unreliable. For
+publication, follow the applicable study protocol and report the actual sample
+counts; a seed count is not itself the bootstrap sample size.
 
 ---
 
@@ -1305,58 +1307,42 @@ graph LR
 | Incremental embedding index | `EmbeddingsStrategy` | Each memory encoded once per cell, not per day |
 | Query prewarm | `EmbeddingsStrategy` | All queries batch-encoded in one GPU call |
 | Two-stage reranking | `LLMRerankStrategy` | BM25 full corpus (`reranker_top_n=0`, default) → CrossEncoder; set a positive value to cap candidates |
-| Model LRU cache | `_INDEX_CACHE` (16 slots, deque eviction) | Same corpus+model → skip encode (Phase 3 reuses Phase 2) |
+| Embedding-index cache | `_INDEX_CACHE` (1 GiB byte budget, 128-entry hard cap) | Same corpus+model → reuse encoded index; retained capacity varies with matrix size |
 | CrossEncoder cache | `_CE_MODEL_CACHE` | Reranker loaded once, reused across Phase 5 cells |
 | BM25 corpus cache | `_BM25_CORPUS_CACHE` | Tokenize corpus once per unique corpus |
-| ANN index (faiss) | `EmbeddingsStrategy` | `IndexFlatIP` replaces numpy `@` for corpora ≥ 10K memories; ~25× faster per query; batch-search in `retrieve_batch()` |
+| Exact dense index (faiss) | `EmbeddingsStrategy` | Uses `IndexFlatIP` for corpora ≥ 10K memories when FAISS is installed; exact search, not approximate nearest-neighbor search |
 | BM25 punctuation stripping | `BM25Strategy`, `BM25LStrategy` | Compiled regex removes attached punct before tokenizing — "memory." and "memory" match |
 | User mask cache | `BM25Strategy`, `EmbeddingsStrategy` | Boolean mask built once per (user, corpus); reused for all 1,977 queries |
 | Gold oracle O(1) lookups | `GoldOracle` | Pre-built `{(day, query): result}` index; eliminates O(N) scan per query call |
 | NDCG IDCG table | `NDCGEvaluator` | Precomputed at init; O(1) per query vs O(K) log2 calls |
-| Vectorized bootstrap CI | `StudyAggregator` | NumPy resample replaces 30K Python RNG calls; ~10–50× faster |
+| Vectorized bootstrap CI | `StudyAggregator` | Uses NumPy vectorized resampling instead of per-sample Python RNG loops |
 | Heap-based top-k fusion | `HybridStrategy` | `heapq.nlargest` O(M log K) vs `sorted` O(M log M) for RRF |
 | Dataset parse cache | `GoldOracle` | 2.7 MB JSON parsed once per phase, shared across cells |
 | Thread pool (BM25/Recency) | `StudyScheduler` | Up to `cpu_count-1` true-parallel workers via threads |
 | Hard worker cap | `StudyScheduler` | `min(requested, cpu_count-1, n_parallel_cells)` — no idle threads |
 | OMP/MKL thread cap | startup env | GPU kernel threads not starved by numpy/blas threads |
-| Checkpoint file handle | `CellCheckpointer` | File kept open across writes; `flush()` per cell instead of `close()` (saves ~100ms/cell on Windows) |
+| Checkpoint file handle | `CellCheckpointer` | Keeps the file open across cell writes and flushes progress incrementally |
 
 ### Scale limits
 
-MemTuner uses **exact brute-force retrieval** (dense matrix dot-product and exact BM25) — which is correct for benchmarking precision but has hard corpus-size limits:
+Dense retrieval is exact: below the configured threshold it uses NumPy matrix operations; when FAISS is installed and the corpus reaches 10,000 memories it uses `IndexFlatIP`, which is also exact. Both approaches scan the indexed vectors, so runtime and memory use depend on corpus size, embedding dimensions, selected model, device, and cache state. There is no universal supported corpus-size cutoff.
 
-| Corpus size | Embedding retrieval | BM25 indexing | Recommended |
-|-------------|--------------------|--------------:|-------------|
-| < 10K docs | ~5–20 ms/query | < 5 s build | All modes, all hardware |
-| 10K–100K docs | ~50–200 ms/query | 10–60 s build | GPU recommended for Phase 2+ |
-| 100K–500K docs | 200 ms–1 s/query | 1–5 min build, 2–6 GB RAM | CUDA only; laptop may OOM |
-| > 500K docs | > 1 s/query (exact faiss) | may exceed system RAM | Not supported; use chunked/approximate index |
+As a rough planning estimate, a single float32 embedding matrix uses approximately $4ND$ bytes for $N$ memories and $D$ embedding dimensions, before model weights, temporary arrays, indexes, or cache entries. Measure a representative workload on the target machine and monitor the report's resource metrics.
 
-**ANN index (faiss)** is available as an optional dependency:
+**Exact dense index (FAISS)** is available as an optional dependency:
 ```bash
 pip install ".[ann]"   # installs faiss-cpu
 ```
-- Threshold: corpora ≥ 10,000 memories automatically use `faiss.IndexFlatIP` (exact cosine search, SIMD-optimised — ~25× faster than numpy brute-force at 100K+ docs)
+- Threshold: corpora ≥ 10,000 memories use `faiss.IndexFlatIP` when FAISS is installed. The index performs exact cosine search on normalized vectors; performance depends on hardware and corpus shape.
 - Corpora < 10,000 use numpy directly (faster for small N due to no index-build overhead)
-- Falls back silently to numpy if faiss is not installed — run `memtuner doctor` to check
+- Uses NumPy when FAISS is unavailable; run `memtuner doctor` to check optional dependency availability
 
 **Tips for large corpora:**
 - Use `--workload low_qpd` to reduce evaluation horizon and query count.
 - Use `--skip-models` to exclude large embedding models (bge-m3, Qwen3-4B) on memory-constrained machines.
 - The RAM guard in `EmbeddingsStrategy` warns before attempting an allocation that would OOM the process.
 
-**Measured phase times on Apple Silicon MPS** (representative; CUDA is 8–10× faster for GPU phases):
-
-| Phase | Description | Cells | MPS time | CUDA est. |
-|---|---|---|---|---|
-| 1 | BM25 + Recency (parallel threads) | 6 | **25s** | 25s |
-| 2 | Embedding sweep (5 models + ColBERT + Adaptive, sequential GPU) | 14 | **54min** | ~5min |
-| 3 | Hybrid weight sweep (fast path: compute-once, vary weight) | 40 | **2min** | ~1min |
-| 4 | Decay × λ sweep (BM25, parallel threads) | 72 | **6min** | 6min |
-
-`--mode default` (Ph1–3): **~57min on MPS / ~7min on CUDA**
-
-Phase 2 dominates on MPS because encoding 5,879 memories with bge-m3 (1.1GB) takes ~80s on Apple GPU vs ~8s on CUDA.
+Study duration and cell count vary with the dataset, selected phases, available models, hardware, and cache state. Use `memtuner doctor` for a machine-specific estimate and the completed study report for measured duration/resource data; do not treat timings from a different setup as a guarantee.
 
 ---
 
@@ -1365,20 +1351,20 @@ Phase 2 dominates on MPS because encoding 5,879 memories with bge-m3 (1.1GB) tak
 Deeper reference material lives in [docs/](docs/) — see
 **[docs/README.md](docs/README.md)** for the full index, including the
 configuration, dataset-profiler, arena, and hardware-checklist guides not
-listed below. Agents working in this repo should start with
-[CLAUDE.md](CLAUDE.md).
+listed below. Agents should start with [AGENTS.md](AGENTS.md) and use
+[CLAUDE.md](CLAUDE.md) for additional project-specific invariants.
 
 | Document | Contents |
 |---|---|
 | [architecture.md](docs/architecture.md) | Full technical architecture — module map, data flow, design decisions |
-| [RUNBOOK.md](docs/RUNBOOK.md) | Operational guide — advanced/legacy CLI commands, long-run tips |
+| [RUNBOOK.md](docs/RUNBOOK.md) | Current study workflow — setup, preflight, execution, and result interpretation |
 | [METRIC_DEFINITIONS.md](docs/METRIC_DEFINITIONS.md) | Formal definition of every reported metric |
 | [api_reference.md](docs/api_reference.md) | Public API reference for the key classes |
 | [EVALUATION_PROTOCOL.md](docs/EVALUATION_PROTOCOL.md) | Reproducibility and fairness protocol for runs |
 | [EXPERIMENT_GUIDELINES.md](docs/EXPERIMENT_GUIDELINES.md) | How to design, run, review, and archive experiments |
 | [CUSTOM_DATA.md](docs/CUSTOM_DATA.md) | Bringing your own dataset (gold format + adapters) |
 | [DECAY_CONFIGURATION_GUIDE.md](docs/DECAY_CONFIGURATION_GUIDE.md) | Tuning temporal decay policies |
-| [ARTIFACT_SCHEMA.md](docs/ARTIFACT_SCHEMA.md) | Schema of every output file a run produces |
+| [ARTIFACT_SCHEMA.md](docs/ARTIFACT_SCHEMA.md) | Structured artifacts emitted by `memtuner analyze`; study outputs are summarized in the runbook |
 
 ---
 
@@ -1505,8 +1491,13 @@ Stale `.pyc` bytecode. Cleared automatically on startup. Force-clear manually:
 Get-ChildItem -Recurse -Filter "*.pyc" benchmark/ | Remove-Item
 ```
 
-**Phase 5 ran all 57 cells instead of stopping early**
-All λ values genuinely improved, or improvement was above `min_delta`. Check the per-phase output for `[early-stop]` vs `[full-sweep]` messages. Use `--early-stop-patience 2` for more aggressive stopping.
+**Phase 4 ran more decay cells than expected**
+Early stopping is conditional: fine zoom is skipped when a policy does not
+beat its no-decay Recall@K baseline, and the GPU-strategy fast check can skip a
+policy's broad sweep when its strongest decay setting gains no more than one
+percentage point. BM25-based broad cells are scheduled together. Check the
+`[phase4-fast]` and `[early-stop]` messages; adjust `--early-stop-patience` only
+if a different stopping tradeoff is intended.
 
 **`sentence-transformers` crash (SIGSEGV / exit 139)**
 On macOS ARM + Python 3.13, spawned subprocesses crash on CUDA init. Fixed: embedding cells run in-process. BM25/recency cells run in the thread pool unaffected.

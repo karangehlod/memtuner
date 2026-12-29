@@ -7,10 +7,10 @@ exists. This index covers the reference material behind it.
 
 | Doc | Read it when |
 |---|---|
-| [RUNBOOK.md](RUNBOOK.md) | Installing, configuring, and running a study end to end. Commands for macOS, Linux, and Windows. |
+| [RUNBOOK.md](RUNBOOK.md) | Current installation, preflight, study execution, and result-interpretation workflow. |
 | [METRIC_DEFINITIONS.md](METRIC_DEFINITIONS.md) | **Single source of truth** for every reported metric — formula, denominator rule, edge cases, and the class that actually computes it. |
 | [EVALUATION_PROTOCOL.md](EVALUATION_PROTOCOL.md) | What a run is allowed to claim: holdout, seeds, and comparability rules. |
-| [architecture.md](architecture.md) | How the pieces fit together — stores, strategies, orchestrator, reporting. |
+| [architecture.md](architecture.md) | Current study pipeline, component boundaries, and scheduling behavior. |
 
 ## Running and interpreting studies
 
@@ -18,7 +18,7 @@ exists. This index covers the reference material behind it.
 |---|---|
 | [EXPERIMENT_GUIDELINES.md](EXPERIMENT_GUIDELINES.md) | Designing a defensible experiment before you burn GPU hours. |
 | [PLOTS_GUIDE.md](PLOTS_GUIDE.md) | Every generated figure and how to read it. |
-| [ARTIFACT_SCHEMA.md](ARTIFACT_SCHEMA.md) | Shape of the CSV/JSON a run writes, for downstream analysis. |
+| [ARTIFACT_SCHEMA.md](ARTIFACT_SCHEMA.md) | Output schema for the separate `memtuner analyze` command; adaptive study outputs are covered by the runbook and evaluation protocol. |
 | [DECAY_CONFIGURATION_GUIDE.md](DECAY_CONFIGURATION_GUIDE.md) | Choosing a decay policy and λ. |
 | [DECAY_CLIFF_VISUALIZATION.md](DECAY_CLIFF_VISUALIZATION.md) | Reading the decay-cliff plot specifically. |
 | [USER_ISOLATION.md](USER_ISOLATION.md) | Per-user corpora and why cross-user leakage invalidates a run. |
