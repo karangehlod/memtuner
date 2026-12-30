@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
+from benchmark.memory.adapters._sys_metrics import latency_stats
 from benchmark.models.memory_event import MemoryEvent, MemoryType
 from benchmark.models.query import ReadQuery, ReadQueryContext
 from benchmark.models.response import ReadResponse
@@ -25,7 +26,13 @@ class _ScalingStore(Protocol):
 
 @dataclass(frozen=True)
 class ScalingPoint:
-    """Metrics at a specific memory count."""
+    """Metrics at a specific memory count.
+
+    Tail fields carry the sample count and reliability flags from
+    ``latency_stats``: p99.9/p99.99 from a small query set are near-max
+    estimates and must not be quoted as percentiles when their
+    ``*_reliable`` flag is false.
+    """
 
     memory_count: int
     recall: float
@@ -33,6 +40,12 @@ class ScalingPoint:
     latency_p50_ms: float
     latency_p99_ms: float
     index_time_ms: float
+    latency_p999_ms: float = 0.0
+    latency_p9999_ms: float = 0.0
+    latency_n: int = 0
+    latency_p99_reliable: bool = False
+    latency_p999_reliable: bool = False
+    latency_p9999_reliable: bool = False
 
 
 def run_scaling_test(
@@ -124,26 +137,25 @@ def run_scaling_test(
             recalls.append(recall)
             precisions.append(precision)
 
-        latencies.sort()
-        # Nearest-rank percentile: ceil(p/100 * N) - 1 (0-indexed).
-        # Matches the formula used in _build_scenario_metrics; floor-division
-        # underestimates tail latency (e.g. N=100 → p99 index 98 vs correct 99).
-        if latencies:
-            n_lat = len(latencies)
-            import math as _math
-            p50 = latencies[min(n_lat - 1, _math.ceil(0.50 * n_lat) - 1)]
-            p99 = latencies[min(n_lat - 1, _math.ceil(0.99 * n_lat) - 1)]
-        else:
-            p50 = p99 = 0
+        # Tail percentiles via latency_stats (linear interpolation) so
+        # p99/p99.9/p99.99 share one method and carry reliability flags;
+        # small query sets flag the tail as near-max instead of quotable.
+        tail = latency_stats(latencies)
 
         results.append(
             ScalingPoint(
                 memory_count=target_count,
                 recall=sum(recalls) / len(recalls) if recalls else 0,
                 precision=sum(precisions) / len(precisions) if precisions else 0,
-                latency_p50_ms=p50,
-                latency_p99_ms=p99,
+                latency_p50_ms=tail["p50_ms"],
+                latency_p99_ms=tail["p99_ms"],
                 index_time_ms=index_time,
+                latency_p999_ms=tail["p999_ms"],
+                latency_p9999_ms=tail["p9999_ms"],
+                latency_n=tail["n"],
+                latency_p99_reliable=tail["reliable"]["p99"],
+                latency_p999_reliable=tail["reliable"]["p999"],
+                latency_p9999_reliable=tail["reliable"]["p9999"],
             )
         )
 
